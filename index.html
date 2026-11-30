@@ -611,10 +611,11 @@
         }
 
         const TABS = [
-            { id: 'dashboard', label: '🏠 Dashboard' },
-            { id: 'charts', label: '📊 Charts' },
-            { id: 'archive', label: '📦 Archive' },
-        ];
+  { id: 'dashboard', label: '🏠 Home' },
+  { id: 'charts', label: '📊 Analyze' },
+  { id: 'archive', label: '📦 Ledger' },
+  { id: 'me', label: '👤 Me' },
+];
         const TAB_IDS = TABS.map(t => t.id);
 
         function BudgetTracker({ user, hid, onLeave }) {
@@ -653,6 +654,24 @@
             const [newCatName, setNewCatName] = useState('');
             const [newCatIcon, setNewCatIcon] = useState('');
             const [newCatColor, setNewCatColor] = useState(COLOR_CHOICES[12]);
+
+            const [people, setPeople] = useState([]);
+            const [accounts, setAccounts] = useState([]);
+            const [settlements, setSettlements] = useState([]);
+            const [payer, setPayer] = useState('');
+            const [accId, setAccId] = useState('');
+            const [personal, setPersonal] = useState(false);
+            const [ledgerView, setLedgerView] = useState('archive');
+            const [payTx, setPayTx] = useState(null);     // card expense being marked paid
+            const [settle, setSettle] = useState(null);   // {from,to,amount,fromAcc,toAcc}
+            const [accForm, setAccForm] = useState({ type: 'bank', name: '', balance: '' });
+
+            useEffect(() => {   // register me in the household once
+                db.ref(base + '/people/' + user.uid).once('value').then(s => {
+                    if (!s.val()) db.ref(base + '/people/' + user.uid).set({
+                        name: user.displayName || user.email.split('@')[0], email: user.email });
+                });
+            }, []);
 
             const copyCode = async () => {
                 try {
@@ -765,6 +784,12 @@
                 db.ref(base + '/currentMonth').on('value', (snapshot) => {
                     setCurrentMonthKey(snapshot.val() || null);
                 }, handleDbError('loading current month'));
+
+                db.ref(base + '/people').on('value', s => {
+                    setPeople(Object.entries(s.val() || {}).map(([uid, p]) => ({ ...p, uid })));
+                }, handleDbError('loading people'));
+                db.ref(base + '/accounts').on('value', s => setAccounts(objToArray(s.val())), handleDbError('loading accounts'));
+                db.ref(base + '/settlements').on('value', s => setSettlements(objToArray(s.val())), handleDbError('loading settlements'));
             };
 
             const requireDb = () => {
@@ -787,19 +812,20 @@
                     return;
                 }
 
-                const transaction = {
-                    type: txType,
-                    amount: value,
-                    description: description.trim(),
-                    category: txType === 'add' ? 'Income' : category,
-                    paid: txType === 'subtract' ? false : true,
-                    date: new Date().toLocaleString(),
-                    timestamp: Date.now(),
-                };
+                const chosen = acc(curAcc);
+const transaction = {
+    type: txType, amount: value, description: description.trim(),
+    category: txType === 'add' ? 'Income' : category,
+    paid: txType === 'add' ? true : (isCash(chosen) ? true : false),
+    payer: curPayer, accountId: curAcc || null,
+    split: personal ? 'personal' : 'split',
+    date: new Date().toLocaleString(), timestamp: Date.now(),
+};
 
                 setAmount('');
                 setDescription('');
                 setCategory('');
+                setPersonal(false);
 
                 try {
                     setSyncStatus('syncing');
@@ -881,10 +907,14 @@
                     setSyncStatus('syncing');
                     const newKey = db.ref(base + '/history').push().key;
                     // One atomic write: either everything happens or nothing does
+                    const roll = {};
+                    accounts.forEach(a => { roll['accounts/' + a.key + '/balance'] = balanceOf(a); roll['accounts/' + a.key + '/asOf'] = Date.now(); });
                     await db.ref(base).update({
                         ['history/' + newKey]: monthData,
                         transactions: null,
+                        settlements: null,
                         currentMonth: startingKey,
+                        ...roll,
                     });
                     setShowNewMonth(false);
                     setSyncStatus('synced');
@@ -916,6 +946,88 @@
                 return list;
             }, [customCats, transactions, history]);
             applyCategories(allCategories);
+
+            const nameOf = u => u === 'family' ? 'Family' : ((people.find(p => p.uid === u) || {}).name || 'Someone');
+            const acc = id => accounts.find(a => a.key === id);
+            const isCash = a => !!a && a.type !== 'card';
+
+            // Balance = last entered amount + only what happened after that date
+            const balanceOf = a => {
+                const t0 = a.asOf || 0; let b = a.balance || 0;
+                transactions.forEach(t => {
+                    if (a.type !== 'card' && t.accountId === a.key && t.timestamp > t0) b += t.type === 'add' ? t.amount : -t.amount;
+                    if (t.paidFrom === a.key && t.paidAt > t0) b -= t.amount;   // card bill paid from this account
+                });
+                settlements.forEach(s => {
+                    if (s.timestamp > t0) { if (s.fromAcc === a.key) b -= s.amount; if (s.toAcc === a.key) b += s.amount; }
+                });
+                return b;
+            };
+            const cardDebtOf = a => transactions
+                .filter(t => t.type === 'subtract' && !t.paid && t.accountId === a.key)
+                .reduce((s, t) => s + t.amount, 0);
+            const netWorthOf = uid => {
+                const mine = accounts.filter(a => a.owner === uid);
+                const cash = mine.filter(isCash).reduce((s, a) => s + balanceOf(a), 0);
+                const debt = mine.filter(a => a.type === 'card').reduce((s, a) => s + cardDebtOf(a), 0);
+                return { cash, debt, net: cash - debt };
+            };
+            const familyNet = people.reduce((s, p) => s + netWorthOf(p.uid).net, 0) + netWorthOf('family').net;
+
+            // Who owes whom: equal split of every non-personal expense with a payer
+            const owes = (() => {
+                const ms = people.map(p => p.uid), net = {};
+                ms.forEach(u => net[u] = 0);
+                transactions.filter(t => t.type === 'subtract' && t.split !== 'personal' && net[t.payer] !== undefined)
+                    .forEach(t => { net[t.payer] += t.amount; ms.forEach(u => net[u] -= t.amount / ms.length); });
+                settlements.forEach(s => { if (net[s.from] !== undefined) { net[s.from] += s.amount; net[s.to] -= s.amount; } });
+                const d = ms.filter(u => net[u] < -0.005).map(u => [u, -net[u]]);
+                const c = ms.filter(u => net[u] > 0.005).map(u => [u, net[u]]);
+                const out = [];
+                d.forEach(x => c.forEach(y => {
+                    const m = Math.min(x[1], y[1]);
+                    if (m > 0.005) { out.push({ from: x[0], to: y[0], amount: m }); x[1] -= m; y[1] -= m; }
+                }));
+                return out;
+            })();
+
+            const defaultAccOf = uid => (people.find(p => p.uid === uid) || {}).defaultAcc || '';
+            const curPayer = payer || user.uid;
+            const curAcc = accId || defaultAccOf(curPayer);
+            const payerAccounts = accounts.filter(a => a.owner === curPayer && (txType === 'subtract' || a.type !== 'card'));
+
+            const markPaid = async (tx, bankId) => {
+                await db.ref(base + '/transactions/' + tx.key).update({ paid: true, paidFrom: bankId || null, paidAt: Date.now() });
+                setPayTx(null);
+            };
+            const togglePaid2 = tx => {
+                if (tx.paid) return db.ref(base + '/transactions/' + tx.key).update({ paid: false, paidFrom: null, paidAt: null });
+                const a = acc(tx.accountId);
+                if (a && a.type === 'card') setPayTx(tx); else togglePaid(tx);
+            };
+            const confirmSettle = async () => {
+                await db.ref(base + '/settlements').push({ from: settle.from, to: settle.to, amount: settle.amount,
+                    fromAcc: settle.fromAcc || null, toAcc: settle.toAcc || null, timestamp: Date.now() });
+                setSettle(null);
+            };
+            const addAccount = async () => {
+                const n = accForm.name.trim();
+                if (!n) return alert('Give the account a name');
+                await db.ref(base + '/accounts').push({
+                    type: accForm.type, name: n, owner: accForm.type === 'savings' ? 'family' : user.uid,
+                    balance: parseFloat(accForm.balance) || 0, asOf: Date.now(), timestamp: Date.now() });
+                setAccForm({ ...accForm, name: '', balance: '' });
+            };
+            const editBalance = async a => {   // re-dates the account: older payments stop counting
+                const v = window.prompt('How much is in "' + a.name + '" right now?', balanceOf(a).toFixed(2));
+                const n = parseFloat(v);
+                if (v === null || isNaN(n)) return;
+                await db.ref(base + '/accounts/' + a.key).update({ balance: n, asOf: Date.now() });
+            };
+            const removeAccount = async a => {
+                if (window.confirm('Remove "' + a.name + '"?')) await db.ref(base + '/accounts/' + a.key).remove();
+            };
+            const me = people.find(p => p.uid === user.uid) || {};
 
             const saveCategories = async (list) => {
                 if (!requireDb()) return;
@@ -1271,6 +1383,24 @@
                                             </div>
                                         )}
 
+                                        {people.length > 0 && (
+                                            <div className="flex gap-2">
+                                                <select value={curPayer} onChange={e => { setPayer(e.target.value); setAccId(''); }}
+                                                    className="flex-1 min-w-0 px-3 py-2 border-2 border-gray-200 rounded-lg bg-white text-sm">
+                                                    {people.map(p => <option key={p.uid} value={p.uid}>{p.name}</option>)}
+                                                </select>
+                                                <select value={curAcc} onChange={e => setAccId(e.target.value)}
+                                                    className="flex-1 min-w-0 px-3 py-2 border-2 border-gray-200 rounded-lg bg-white text-sm">
+                                                    <option value="">No account</option>
+                                                    {payerAccounts.map(a => <option key={a.key} value={a.key}>{a.type === 'card' ? '💳' : a.type === 'paypal' ? '🅿️' : '🏦'} {a.name}</option>)}
+                                                </select>
+                                            </div>
+                                        )}
+                                        {txType === 'subtract' && people.length > 1 && (
+                                            <label className="flex items-center gap-2 text-xs font-semibold text-gray-500">
+                                                <input type="checkbox" checked={personal} onChange={e => setPersonal(e.target.checked)} /> Personal (don't split 50-50)
+                                            </label>
+                                        )}
                                         <input
                                             type="text"
                                             placeholder={txType === 'add' ? "Description (e.g., Salary, Bonus)" : "Note (optional)"}
@@ -1324,9 +1454,9 @@
                                                             >
                                                                 {t.type === 'add' ? '💰 Income' : `${CATEGORY_ICON[t.category] || '🔖'} ${t.category || 'Other'}`}
                                                             </span>
-                                                            {t.type === 'subtract' && (
+                                                            {t.type === 'subtract' && !isCash(acc(t.accountId)) && (
                                                                 <button
-                                                                    onClick={() => togglePaid(t)}
+                                                                    onClick={() => togglePaid2(t)}
                                                                     className={`text-xs font-semibold px-2 py-0.5 rounded-full border transition-colors ${
                                                                         t.paid
                                                                             ? 'bg-green-50 border-green-400 text-green-700'
@@ -1340,6 +1470,9 @@
                                                         </div>
                                                         <div className="font-semibold text-gray-800 truncate">{t.description || (t.type === 'add' ? 'Income' : t.category)}</div>
                                                         <div className="text-xs text-gray-500">{t.date}</div>
+                        <div className="text-xs text-gray-500">
+                            {t.payer ? nameOf(t.payer) : ''}{acc(t.accountId) ? ' · ' + acc(t.accountId).name : ''}{t.split === 'personal' ? ' · personal' : ''}
+                        </div>
                                                     </div>
                                                     <div className="flex items-center gap-3">
                                                         <div className={`text-lg font-bold ${t.type === 'add' ? 'text-green-600' : 'text-red-600'}`}>
@@ -1417,6 +1550,54 @@
                         )}
 
                         {activeTab === 'archive' && (
+                            <div className="flex gap-2 mb-4">
+                                {[['archive', '📦 Archive'], ['networth', '💎 Net Worth']].map(([id, l]) => (
+                                    <button key={id} onClick={() => setLedgerView(id)}
+                                        className={`flex-1 py-2 rounded-lg font-semibold text-sm border-2 ${ledgerView === id ? 'bg-indigo-600 border-indigo-600 text-white' : 'border-gray-200 text-gray-500 bg-white'}`}>{l}</button>
+                                ))}
+                            </div>
+                        )}
+                        {activeTab === 'archive' && ledgerView === 'networth' && (
+                            <div className="space-y-4">
+                                <div className="bg-white rounded-2xl shadow-lg p-6 text-center">
+                                    <div className="text-xs font-semibold text-gray-500">Family net worth</div>
+                                    <div className="text-4xl font-bold text-gray-800">${familyNet.toFixed(2)}</div>
+                                </div>
+                                <div className="bg-white rounded-2xl shadow-lg p-6">
+                                    <h3 className="text-lg font-bold text-gray-800 mb-3">🤝 Settle up</h3>
+                                    {owes.length === 0 && <p className="text-sm text-gray-400">All even.</p>}
+                                    {owes.map((o, i) => (
+                                        <div key={i} className="flex justify-between items-center p-3 bg-gray-50 rounded-lg mb-2">
+                                            <span className="text-sm font-semibold text-gray-800">{nameOf(o.from)} → {nameOf(o.to)}: ${o.amount.toFixed(2)}</span>
+                                            <button onClick={() => setSettle({ ...o, fromAcc: defaultAccOf(o.from), toAcc: defaultAccOf(o.to) })}
+                                                className="text-xs font-semibold text-indigo-600 underline">Settle</button>
+                                        </div>
+                                    ))}
+                                </div>
+                                {[...people.map(p => p.uid), 'family'].map(uid => {
+                                    const w = netWorthOf(uid);
+                                    const list = accounts.filter(a => a.owner === uid);
+                                    if (uid === 'family' && list.length === 0) return null;
+                                    return (
+                                        <div key={uid} className="bg-white rounded-2xl shadow-lg p-6">
+                                            <div className="flex justify-between items-baseline mb-3">
+                                                <h3 className="text-lg font-bold text-gray-800">{nameOf(uid)}</h3>
+                                                <span className="text-xl font-bold text-gray-800">${w.net.toFixed(2)}</span>
+                                            </div>
+                                            {list.map(a => (
+                                                <div key={a.key} className="flex justify-between text-sm py-1">
+                                                    <span className="text-gray-600">{a.type === 'card' ? '💳' : a.type === 'paypal' ? '🅿️' : a.type === 'savings' ? '🐷' : '🏦'} {a.name}</span>
+                                                    <span className="font-semibold">{a.type === 'card' ? '-$' + cardDebtOf(a).toFixed(2) + ' unpaid' : '$' + balanceOf(a).toFixed(2)}</span>
+                                                </div>
+                                            ))}
+                                            <div className="text-xs text-gray-500 mt-2">Cash ${w.cash.toFixed(2)} − card debt ${w.debt.toFixed(2)}</div>
+                                        </div>
+                                    );
+                                })}
+                            </div>
+                        )}
+
+                        {activeTab === 'archive' && ledgerView === 'archive' && (
                             <>
                                 {history.length > 0 ? (
                                     <div className="bg-white rounded-2xl shadow-lg p-6">
@@ -1688,6 +1869,71 @@
                                         Total: ${categoryDetailTransactions.reduce((s, t) => s + t.amount, 0).toFixed(2)}
                                     </span>
                                 </div>
+                            </div>
+                        </div>
+                    )}
+
+                    {activeTab === 'me' && (
+                        <div className="space-y-4">
+                            <div className="bg-white rounded-2xl shadow-lg p-6 space-y-3">
+                                <h3 className="text-lg font-bold text-gray-800">👤 My profile</h3>
+                                <input type="text" defaultValue={me.name || ''} placeholder="Display name"
+                                    onBlur={e => e.target.value.trim() && db.ref(base + '/people/' + user.uid + '/name').set(e.target.value.trim())}
+                                    className="w-full px-4 py-3 border-2 border-gray-200 rounded-lg" />
+                                <div className="text-xs font-semibold text-gray-500">Default account for my payments</div>
+                                <select value={me.defaultAcc || ''} onChange={e => db.ref(base + '/people/' + user.uid + '/defaultAcc').set(e.target.value || null)}
+                                    className="w-full px-3 py-2 border-2 border-gray-200 rounded-lg bg-white">
+                                    <option value="">None</option>
+                                    {accounts.filter(a => a.owner === user.uid).map(a => <option key={a.key} value={a.key}>{a.name}</option>)}
+                                </select>
+                            </div>
+                            <div className="bg-white rounded-2xl shadow-lg p-6 space-y-3">
+                                <h3 className="text-lg font-bold text-gray-800">🏦 Accounts</h3>
+                                {accounts.filter(a => a.owner === user.uid || a.owner === 'family').map(a => (
+                                    <div key={a.key} className="flex items-center gap-2 p-2 bg-gray-50 rounded-lg text-sm">
+                                        <span className="flex-1 min-w-0 truncate font-semibold text-gray-800">{a.type === 'card' ? '💳' : a.type === 'paypal' ? '🅿️' : a.type === 'savings' ? '🐷' : '🏦'} {a.name}</span>
+                                        {a.type !== 'card' && <button onClick={() => editBalance(a)} className="font-semibold text-indigo-600 underline">${balanceOf(a).toFixed(2)} ✏️</button>}
+                                        <button onClick={() => removeAccount(a)} className="text-red-500 font-semibold px-1">×</button>
+                                    </div>
+                                ))}
+                                <div className="flex gap-2">
+                                    <select value={accForm.type} onChange={e => setAccForm({ ...accForm, type: e.target.value })} className="px-2 py-2 border-2 border-gray-200 rounded-lg bg-white text-sm">
+                                        <option value="bank">Bank</option><option value="paypal">PayPal</option><option value="card">Credit card</option><option value="savings">Family savings</option>
+                                    </select>
+                                    <input type="text" placeholder="Nickname" value={accForm.name} onChange={e => setAccForm({ ...accForm, name: e.target.value })} className="flex-1 min-w-0 px-3 py-2 border-2 border-gray-200 rounded-lg" />
+                                </div>
+                                {accForm.type !== 'card' && <input type="number" inputMode="decimal" placeholder="Current amount" value={accForm.balance} onChange={e => setAccForm({ ...accForm, balance: e.target.value })} className="w-full px-3 py-2 border-2 border-gray-200 rounded-lg" />}
+                                <button onClick={addAccount} className="w-full py-3 rounded-lg font-semibold text-white bg-indigo-600 hover:bg-indigo-700">+ Add account</button>
+                            </div>
+                        </div>
+                    )}
+
+                    {payTx && (
+                        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-40 p-4" onClick={() => setPayTx(null)}>
+                            <div className="bg-white rounded-2xl shadow-xl max-w-sm w-full p-6 space-y-3" onClick={e => e.stopPropagation()}>
+                                <h3 className="font-bold text-lg text-gray-800">Pay card bill from…</h3>
+                                {accounts.filter(a => isCash(a) && a.owner === (acc(payTx.accountId) || {}).owner).map(a => (
+                                    <button key={a.key} onClick={() => markPaid(payTx, a.key)} className="w-full py-3 rounded-lg font-semibold text-indigo-700 bg-indigo-50">{a.name}</button>
+                                ))}
+                                <button onClick={() => markPaid(payTx, null)} className="w-full text-xs font-semibold text-gray-500 underline">Mark paid, no account</button>
+                            </div>
+                        </div>
+                    )}
+
+                    {settle && (
+                        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-40 p-4" onClick={() => setSettle(null)}>
+                            <div className="bg-white rounded-2xl shadow-xl max-w-sm w-full p-6 space-y-3" onClick={e => e.stopPropagation()}>
+                                <h3 className="font-bold text-lg text-gray-800">{nameOf(settle.from)} pays {nameOf(settle.to)} ${settle.amount.toFixed(2)}</h3>
+                                {[['fromAcc', settle.from, 'From account'], ['toAcc', settle.to, 'Into account']].map(([k, uid, l]) => (
+                                    <div key={k}>
+                                        <div className="text-xs font-semibold text-gray-500 mb-1">{l} ({nameOf(uid)})</div>
+                                        <select value={settle[k] || ''} onChange={e => setSettle({ ...settle, [k]: e.target.value })} className="w-full px-3 py-2 border-2 border-gray-200 rounded-lg bg-white">
+                                            <option value="">Skip</option>
+                                            {accounts.filter(a => a.owner === uid && isCash(a)).map(a => <option key={a.key} value={a.key}>{a.name}</option>)}
+                                        </select>
+                                    </div>
+                                ))}
+                                <button onClick={confirmSettle} className="w-full py-3 rounded-lg font-semibold text-white bg-indigo-600 hover:bg-indigo-700">Record settlement</button>
                             </div>
                         </div>
                     )}
