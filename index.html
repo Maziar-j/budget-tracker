@@ -866,10 +866,10 @@ const transaction = {
             };
 
             const totalIncome = useMemo(() => transactions.filter(t => t.type === 'add').reduce((s, t) => s + t.amount, 0), [transactions]);
-            const totalExpenses = useMemo(() => transactions.filter(t => t.type === 'subtract').reduce((s, t) => s + t.amount, 0), [transactions]);
+            const totalExpenses = useMemo(() => transactions.filter(t => t.type === 'subtract' && t.split !== 'personal').reduce((s, t) => s + t.amount, 0), [transactions]);
             const balance = totalIncome - totalExpenses;
             const unpaidTotal = useMemo(
-                () => transactions.filter(t => t.type === 'subtract' && !t.paid).reduce((s, t) => s + t.amount, 0),
+                () => transactions.filter(t => t.type === 'subtract' && !t.paid && t.split !== 'personal').reduce((s, t) => s + t.amount, 0),
                 [transactions]
             );
 
