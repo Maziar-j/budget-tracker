@@ -1663,7 +1663,7 @@ const transaction = {
                                             </div>
                                             {list.map(a => (
                                                 <div key={a.key} className="flex justify-between text-sm py-1">
-                                                    <span className="text-gray-600">{a.type === 'card' ? '💳' : a.type === 'paypal' ? '🅿️' : a.type === 'gift' ? '🎁' : a.type === 'pocket' ? '🎯' : a.type === 'savings' ? '🐷' : '🏦'} {a.name}{a.type === 'pocket' ? ' · inside ' + ((acc(a.parent) || {}).name || 'bank') : ''}{a.expiry ? <span className="text-xs font-normal text-gray-400"> · exp {a.expiry}</span> : null}</span>
+                                                    <span className="text-gray-600">{a.type === 'card' ? '💳' : a.type === 'paypal' ? '🅿️' : a.type === 'gift' ? '🎁' : a.type === 'pocket' ? '🎯' : a.type === 'savings' ? '🌱' : '🏦'} {a.name}{a.type === 'pocket' ? ' · inside ' + ((acc(a.parent) || {}).name || 'bank') : ''}{a.expiry ? <span className="text-xs font-normal text-gray-400"> · exp {a.expiry}</span> : null}</span>
                                                     <span className="font-semibold">{a.type === 'card' ? '-$' + cardDebtOf(a).toFixed(2) + ' unpaid' : '$' + balanceOf(a).toFixed(2)}</span>
                                                 </div>
                                             ))}
@@ -1968,7 +1968,7 @@ const transaction = {
                                 <h3 className="text-lg font-bold text-gray-800">🏦 Accounts</h3>
                                 {accounts.filter(a => a.owner === user.uid || a.owner === 'family').map(a => (
                                     <div key={a.key} className="flex items-center gap-2 p-2 bg-gray-50 rounded-lg text-sm">
-                                        <span className="flex-1 min-w-0 truncate font-semibold text-gray-800">{a.type === 'card' ? '💳' : a.type === 'paypal' ? '🅿️' : a.type === 'gift' ? '🎁' : a.type === 'pocket' ? '🎯' : a.type === 'savings' ? '🐷' : '🏦'} {a.name}{a.type === 'pocket' ? ' · inside ' + ((acc(a.parent) || {}).name || 'bank') : ''}{a.expiry ? <span className="text-xs font-normal text-gray-400"> · exp {a.expiry}</span> : null}</span>
+                                        <span className="flex-1 min-w-0 truncate font-semibold text-gray-800">{a.type === 'card' ? '💳' : a.type === 'paypal' ? '🅿️' : a.type === 'gift' ? '🎁' : a.type === 'pocket' ? '🎯' : a.type === 'savings' ? '🌱' : '🏦'} {a.name}{a.type === 'pocket' ? ' · inside ' + ((acc(a.parent) || {}).name || 'bank') : ''}{a.expiry ? <span className="text-xs font-normal text-gray-400"> · exp {a.expiry}</span> : null}</span>
                                         {a.type !== 'card' && <button onClick={() => editBalance(a)} className="font-semibold text-indigo-600 underline">${balanceOf(a).toFixed(2)} ✏️</button>}{freeNote(a)}
                                         <button onClick={() => removeAccount(a)} className="text-red-500 font-semibold px-1">×</button>
                                     </div>
