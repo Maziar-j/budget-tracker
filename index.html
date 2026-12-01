@@ -1040,6 +1040,10 @@ const transaction = {
             const me = people.find(p => p.uid === user.uid) || {};
             // Everyone sees every entry (personal ones are only left out of the 50-50 split)
             const vis = t => true;
+            const sel = me.totalSel || {};
+            const toggleSel = a => db.ref(base + '/people/' + user.uid + '/totalSel/' + a.key).set(sel[a.key] ? null : true);
+            const selAccounts = accounts.filter(a => (a.owner === user.uid || a.owner === 'family') && sel[a.key]);
+            const selTotal = selAccounts.reduce((s, a) => s + (a.type === 'card' ? -cardDebtOf(a) : balanceOf(a)), 0);
             const freeOf = a => balanceOf(a) - accounts.filter(p => p.type === 'pocket' && p.parent === a.key).reduce((s, p) => s + balanceOf(p), 0);
             const freeNote = a => accounts.some(p => p.type === 'pocket' && p.parent === a.key)
                 ? <span className="text-xs text-gray-500">free ${freeOf(a).toFixed(2)}</span> : null;
@@ -1966,8 +1970,16 @@ const transaction = {
                             </div>
                             <div className="bg-white rounded-2xl shadow-lg p-6 space-y-3">
                                 <h3 className="text-lg font-bold text-gray-800">🏦 Accounts</h3>
+                                <div className="rounded-xl p-4 bg-indigo-50 flex justify-between items-center">
+                                    <div>
+                                        <div className="text-xs font-semibold text-gray-500">Selected total</div>
+                                        <div className="text-xs text-gray-500">{selAccounts.length === 0 ? 'Tick accounts below to add them up' : selAccounts.length + ' account' + (selAccounts.length > 1 ? 's' : '')}</div>
+                                    </div>
+                                    <div className="text-2xl font-bold text-gray-800">${selTotal.toFixed(2)}</div>
+                                </div>
                                 {accounts.filter(a => a.owner === user.uid || a.owner === 'family').map(a => (
                                     <div key={a.key} className="flex items-center gap-2 p-2 bg-gray-50 rounded-lg text-sm">
+                                        <input type="checkbox" checked={!!sel[a.key]} onChange={() => toggleSel(a)} title="Include in the selected total" className="w-4 h-4 flex-shrink-0" />
                                         <span className="flex-1 min-w-0 truncate font-semibold text-gray-800">{a.type === 'card' ? '💳' : a.type === 'paypal' ? '🅿️' : a.type === 'gift' ? '🎁' : a.type === 'pocket' ? '🎯' : a.type === 'savings' ? '🌱' : '🏦'} {a.name}{a.type === 'pocket' ? ' · inside ' + ((acc(a.parent) || {}).name || 'bank') : ''}{a.expiry ? <span className="text-xs font-normal text-gray-400"> · exp {a.expiry}</span> : null}</span>
                                         {a.type !== 'card' && <button onClick={() => editBalance(a)} className="font-semibold text-indigo-600 underline">${balanceOf(a).toFixed(2)} ✏️</button>}{freeNote(a)}
                                         <button onClick={() => removeAccount(a)} className="text-red-500 font-semibold px-1">×</button>
