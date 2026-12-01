@@ -1045,7 +1045,7 @@ const transaction = {
                 ? <span className="text-xs text-gray-500">free ${freeOf(a).toFixed(2)}</span> : null;
             const doTransfer = async () => {
                 const F = acc(xfer.from), T = acc(xfer.to), n = parseFloat(xfer.amount);
-                if (!F || !(n > 0) || (T && T.key === F.key)) return alert('Pick the account to move from, a different destination, and an amount.');
+                if (!F || !T || !(n > 0) || T.key === F.key) return alert('Pick the account to move from, a different destination, and an amount.');
                 await db.ref(base + '/settlements').push({ from: F.owner, to: T ? T.owner : null, amount: n,
                     fromAcc: F.key, toAcc: T ? T.key : null, timestamp: Date.now() });
                 setXfer({ from: '', to: '', amount: '' });
@@ -1999,7 +1999,7 @@ const transaction = {
                                     {accounts.filter(a => a.type !== 'card').map(a => <option key={a.key} value={a.key}>{nameOf(a.owner)} · {a.name}</option>)}
                                 </select>
                                 <select value={xfer.to} onChange={e => setXfer({ ...xfer, to: e.target.value })} className="w-full px-3 py-2 border-2 border-gray-200 rounded-lg bg-white text-sm">
-                                    <option value="">Outside the app (e.g. sending to Mom)</option>
+                                                    <option value="">To…</option>
                                     {accounts.filter(a => a.type !== 'card' && a.key !== xfer.from).map(a => <option key={a.key} value={a.key}>{nameOf(a.owner)} · {a.name}</option>)}
                                 </select>
                                 <input type="number" inputMode="decimal" placeholder="Amount" value={xfer.amount} onChange={e => setXfer({ ...xfer, amount: e.target.value })} className="w-full px-3 py-2 border-2 border-gray-200 rounded-lg" />
