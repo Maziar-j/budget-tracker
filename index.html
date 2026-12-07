@@ -1787,12 +1787,26 @@ const transaction = {
                                                 <h3 className="text-lg font-bold text-gray-800">{nameOf(uid)}</h3>
                                                 <span className="text-xl font-bold text-gray-800">${(w.net - fam).toFixed(2)}</span>
                                             </div>
-                                            {list.map(a => (
+                                            {list.filter(a => a.type !== 'card').map(a => (
                                                 <div key={a.key} className="flex justify-between text-sm py-1">
                                                     <span className="text-gray-600">{a.type === 'card' ? '💳' : a.type === 'paypal' ? '🅿️' : a.type === 'gift' ? '🎁' : a.type === 'pocket' ? '🎯' : a.type === 'savings' ? '🌱' : '🏦'} {a.name}{a.type === 'pocket' ? ' · inside ' + ((acc(a.parent) || {}).name || 'bank') : ''}{a.expiry ? <span className="text-xs font-normal text-gray-400"> · exp {a.expiry}</span> : null}</span>
                                                     <span className="font-semibold">{a.type === 'card' ? '-$' + (cardDebtOf(a) + (familyEffect[a.key] || 0)).toFixed(2) + ' unpaid' : '$' + (balanceOf(a) - (familyEffect[a.key] || 0)).toFixed(2)}</span>
                                                 </div>
                                             ))}
+                                            {list.some(a => a.type === 'card') && (
+                                                <div className="py-1">
+                                                    <div className="flex justify-between text-sm">
+                                                        <span className="text-gray-600">💳 Credit card debt</span>
+                                                        <span className="font-semibold">-${(w.debt + famDebt).toFixed(2)}</span>
+                                                    </div>
+                                                    {list.filter(a => a.type === 'card').map(a => (
+                                                        <div key={a.key} className="flex justify-between text-xs py-0.5 ml-5 pl-3 border-l-2 border-gray-200">
+                                                            <span className="text-gray-500">{a.name}</span>
+                                                            <span className="font-medium text-gray-600">-${(cardDebtOf(a) + (familyEffect[a.key] || 0)).toFixed(2)}</span>
+                                                        </div>
+                                                    ))}
+                                                </div>
+                                            )}
                                             <div className="text-xs text-gray-500 mt-2">Cash ${(w.cash - famCash).toFixed(2)} − card debt ${(w.debt + famDebt).toFixed(2)}</div>
                                         </div>
                                     );
