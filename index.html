@@ -1031,23 +1031,26 @@ const transaction = {
             // ---- Personal net worth: take family income/expenses OUT of personal accounts ----
             // Mirrors what balanceOf / cardDebtOf already count, so exactly the family money
             // that is sitting inside a person's accounts or cards is removed from their total.
-            const familyInAccounts = uid => {
-                let r = 0;
+            // family income/expenses sitting inside each account (signed effect on that account's balance;
+            // for a card, negative = unpaid family expenses that raised its debt)
+            const familyEffect = (() => {
+                const m = {};
+                const add = (key, v) => { m[key] = (m[key] || 0) + v; };
                 transactions.forEach(t => {
-                    if (t.payer !== uid) return;
                     const a = acc(t.accountId);
                     if (!a) return;
                     if (t.type === 'add') {
-                        if (a.type !== 'card' && t.timestamp > (a.asOf || 0)) r += t.amount;
+                        if (a.type !== 'card' && t.timestamp > (a.asOf || 0)) add(a.key, t.amount);
                     } else if (t.type === 'subtract' && t.split !== 'personal') {
                         if (a.type === 'card') {
-                            if (!t.paid) r -= t.amount;
-                            else { const b = acc(t.paidFrom); if (b && t.paidAt > (b.asOf || 0)) r -= t.amount; }
-                        } else if (t.timestamp > (a.asOf || 0)) r -= t.amount;
+                            if (!t.paid) add(a.key, -t.amount);
+                            else { const b = acc(t.paidFrom); if (b && t.paidAt > (b.asOf || 0)) add(b.key, -t.amount); }
+                        } else if (t.timestamp > (a.asOf || 0)) add(a.key, -t.amount);
                     }
                 });
-                return r;
-            };
+                return m;
+            })();
+            const familyInAccounts = uid => accounts.filter(a => a.owner === uid).reduce((s, a) => s + (familyEffect[a.key] || 0), 0);
             const personalNetOf = uid => netWorthOf(uid).net - familyInAccounts(uid);
             const familyNetAll = people.reduce((s, p) => s + personalNetOf(p.uid), 0) + netWorthOf('family').net + familyResult;
 
@@ -1683,7 +1686,7 @@ const transaction = {
 
                         {activeTab === 'archive' && (
                             <div className="flex gap-2 mb-4">
-                                {[['archive', '📦 Archive'], ['networth', '💎 Net Worth'], ['family', '🏠 Family']].map(([id, l]) => (
+                                {[['archive', '📦 Archive'], ['family', '🏠 Family'], ['networth', '💎 Net Worth']].map(([id, l]) => (
                                     <button key={id} onClick={() => setLedgerView(id)}
                                         className={`flex-1 py-2 rounded-lg font-semibold text-sm border-2 ${ledgerView === id ? 'bg-indigo-600 border-indigo-600 text-white' : 'border-gray-200 text-gray-500 bg-white'}`}>{l}</button>
                                 ))}
@@ -1748,6 +1751,8 @@ const transaction = {
                                 {[...people.map(p => p.uid), 'family'].map(uid => {
                                     const w = netWorthOf(uid);
                                     const fam = uid === 'family' ? 0 : familyInAccounts(uid);
+                                    const famCash = accounts.filter(a => a.owner === uid && isCash(a) && a.type !== 'pocket').reduce((s, a) => s + (familyEffect[a.key] || 0), 0);
+                                    const famDebt = accounts.filter(a => a.owner === uid && a.type === 'card').reduce((s, a) => s + (familyEffect[a.key] || 0), 0);
                                     const list = accounts.filter(a => a.owner === uid);
                                     if (uid === 'family' && list.length === 0) return null;
                                     return (
@@ -1759,13 +1764,10 @@ const transaction = {
                                             {list.map(a => (
                                                 <div key={a.key} className="flex justify-between text-sm py-1">
                                                     <span className="text-gray-600">{a.type === 'card' ? '💳' : a.type === 'paypal' ? '🅿️' : a.type === 'gift' ? '🎁' : a.type === 'pocket' ? '🎯' : a.type === 'savings' ? '🌱' : '🏦'} {a.name}{a.type === 'pocket' ? ' · inside ' + ((acc(a.parent) || {}).name || 'bank') : ''}{a.expiry ? <span className="text-xs font-normal text-gray-400"> · exp {a.expiry}</span> : null}</span>
-                                                    <span className="font-semibold">{a.type === 'card' ? '-$' + cardDebtOf(a).toFixed(2) + ' unpaid' : '$' + balanceOf(a).toFixed(2)}</span>
+                                                    <span className="font-semibold">{a.type === 'card' ? '-$' + (cardDebtOf(a) + (familyEffect[a.key] || 0)).toFixed(2) + ' unpaid' : '$' + (balanceOf(a) - (familyEffect[a.key] || 0)).toFixed(2)}</span>
                                                 </div>
                                             ))}
-                                            <div className="text-xs text-gray-500 mt-2">Cash ${w.cash.toFixed(2)} − card debt ${w.debt.toFixed(2)}</div>
-                                            {uid !== 'family' && fam !== 0 && (
-                                                <div className="text-xs text-gray-500">Not counted here (family money): {fam < 0 ? 'covered for the family ' : 'received for the family '}${Math.abs(fam).toFixed(2)}</div>
-                                            )}
+                                            <div className="text-xs text-gray-500 mt-2">Cash ${(w.cash - famCash).toFixed(2)} − card debt ${(w.debt + famDebt).toFixed(2)}</div>
                                         </div>
                                     );
                                 })}
