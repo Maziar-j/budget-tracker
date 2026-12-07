@@ -737,6 +737,7 @@
             const [syncError, setSyncError] = useState('');
             const [currentMonthKey, setCurrentMonthKey] = useState(null); // e.g. "2026-11"
             const [showNewMonth, setShowNewMonth] = useState(false);
+            const [savAmt, setSavAmt] = useState('');
             const [closingKey, setClosingKey] = useState('');
             const [startingKey, setStartingKey] = useState('');
 
@@ -877,6 +878,13 @@ const transaction = {
             
             const openNewMonth = () => {
                 if (!requireDb()) return;
+                const missing = people.filter(p => !acc(p.mainAcc));
+                if (people.length === 2 && missing.length) {
+                    alert(missing.map(p => p.name).join(' and ') + (missing.length > 1 ? ' need' : ' needs') + ' to pick a main bank account in the Me tab before closing the month.');
+                    setActiveTab('me');
+                    return;
+                }
+                setSavAmt('');
                 const today = new Date();
                 // If we don't know the tracked month yet, guess: early in a month usually means closing the previous one
                 const guess = today.getDate() <= 7 ? shiftMonthKey(monthKeyOf(today), -1) : monthKeyOf(today);
@@ -895,12 +903,21 @@ const transaction = {
                     if (!window.confirm(closingLabel + ' is already in your archive. Archive it again anyway?')) return;
                 }
             
+                const adj = {};   // account key -> change applied at close
+                if (people.length === 2) {
+                    if (savNum !== 0 && !savAcc) { alert('Add a "Family savings" account in the Me tab first, or set the savings amount to 0.'); return; }
+                    pool.forEach(q => { adj[q.main.key] = (adj[q.main.key] || 0) - savNum / 2 + trueUpOf(q); });
+                    if (savNum !== 0) adj[savAcc.key] = (adj[savAcc.key] || 0) + savNum;
+                }
+                const trueUps = {}; pool.forEach(q => { trueUps[q.uid] = trueUpOf(q); });
+
                 const monthData = {
                     month: closingLabel,
                     monthKey: closingKey,
                     finalBalance: balance,
                     totalIncome,
                     totalExpenses,
+                    familyResult, savingsMoved: savNum, trueUps,
                     transactions: transactions,
                     resetDate: new Date().toLocaleString(),
                     timestamp: Date.now(),
@@ -911,7 +928,7 @@ const transaction = {
                     const newKey = db.ref(base + '/history').push().key;
                     // One atomic write: either everything happens or nothing does
                     const roll = {};
-                    accounts.forEach(a => { roll['accounts/' + a.key + '/balance'] = balanceOf(a); roll['accounts/' + a.key + '/asOf'] = Date.now(); });
+                    accounts.forEach(a => { roll['accounts/' + a.key + '/balance'] = balanceOf(a) + (adj[a.key] || 0); roll['accounts/' + a.key + '/asOf'] = Date.now(); });
                     await db.ref(base).update({
                         ['history/' + newKey]: monthData,
                         transactions: null,
@@ -999,6 +1016,17 @@ const transaction = {
                 }));
                 return out;
             })();
+
+            // ---- Family money: income and split expenses pooled, whoever received or paid ----
+            const pool = people.map(p => {
+                const paid = transactions.filter(t => t.type === 'subtract' && t.split !== 'personal' && t.payer === p.uid).reduce((s, t) => s + t.amount, 0);
+                const inc = transactions.filter(t => t.type === 'add' && t.payer === p.uid).reduce((s, t) => s + t.amount, 0);
+                return { uid: p.uid, name: p.name, paid, inc, pos: inc - paid, main: acc(p.mainAcc) };
+            });
+            const familyResult = pool.reduce((s, q) => s + q.pos, 0);
+            const trueUpOf = q => familyResult / 2 - q.pos;   // + = they get reimbursed, - = they pay
+            const savAcc = accounts.find(a => a.type === 'savings');
+            const savNum = parseFloat(savAmt) || 0;           // + into savings, - out of savings
 
             const defaultAccOf = uid => (people.find(p => p.uid === uid) || {}).defaultAcc || '';
             const curPayer = payer || user.uid;
@@ -1632,10 +1660,36 @@ const transaction = {
 
                         {activeTab === 'archive' && (
                             <div className="flex gap-2 mb-4">
-                                {[['archive', '📦 Archive'], ['networth', '💎 Net Worth']].map(([id, l]) => (
+                                {[['archive', '📦 Archive'], ['networth', '💎 Net Worth'], ['family', '🏠 Family']].map(([id, l]) => (
                                     <button key={id} onClick={() => setLedgerView(id)}
                                         className={`flex-1 py-2 rounded-lg font-semibold text-sm border-2 ${ledgerView === id ? 'bg-indigo-600 border-indigo-600 text-white' : 'border-gray-200 text-gray-500 bg-white'}`}>{l}</button>
                                 ))}
+                            </div>
+                        )}
+                        {activeTab === 'archive' && ledgerView === 'family' && (
+                            <div className="space-y-4">
+                                <div className="bg-white rounded-2xl shadow-lg p-6 text-center">
+                                    <div className="text-xs font-semibold text-gray-500">Family money · {monthKeyToLabel(trackedMonthKey)}</div>
+                                    <div className={`text-4xl font-bold ${familyResult < 0 ? 'text-red-600' : 'text-gray-800'}`}>${familyResult.toFixed(2)}</div>
+                                    <div className="text-xs text-gray-500 mt-1">Income ${totalIncome.toFixed(2)} − shared expenses ${totalExpenses.toFixed(2)}</div>
+                                </div>
+                                {pool.map(q => {
+                                    const cards = accounts.filter(a => a.owner === q.uid && a.type === 'card').reduce((s, a) => s + cardDebtOf(a), 0);
+                                    return (
+                                        <div key={q.uid} className="bg-white rounded-2xl shadow-lg p-6 space-y-2">
+                                            <h3 className="text-lg font-bold text-gray-800">{q.name}</h3>
+                                            <div className="flex justify-between text-sm"><span className="text-gray-600">🏦 {q.main ? q.main.name : 'No main account set'}</span>
+                                                <span className="font-semibold">{q.main ? '$' + balanceOf(q.main).toFixed(2) : '—'}</span></div>
+                                            <div className="flex justify-between text-sm"><span className="text-gray-600">Sustained for family so far</span>
+                                                <span className="font-semibold">${(q.paid - q.inc).toFixed(2)}</span></div>
+                                            <div className="flex justify-between text-sm"><span className="text-gray-600">Month-end true-up</span>
+                                                <span className={`font-semibold ${trueUpOf(q) >= 0 ? 'text-green-600' : 'text-red-600'}`}>{trueUpOf(q) >= 0 ? '+' : '−'}${Math.abs(trueUpOf(q)).toFixed(2)}</span></div>
+                                            <div className="flex justify-between text-sm"><span className="text-gray-600">💳 Card debt</span>
+                                                <span className="font-semibold text-red-600">-${cards.toFixed(2)}</span></div>
+                                        </div>
+                                    );
+                                })}
+                                {pool.some(q => !q.main) && <p className="text-xs text-orange-700">Set your main bank account in the Me tab so month-end can settle.</p>}
                             </div>
                         )}
                         {activeTab === 'archive' && ledgerView === 'networth' && (
@@ -1891,7 +1945,24 @@ const transaction = {
                                     </p>
                                 )}
                     
-                                <button onClick={confirmNewMonth} className="w-full py-3 rounded-lg font-semibold text-white bg-indigo-600 hover:bg-indigo-700">
+                                {people.length === 2 && (
+                        <div className="rounded-xl bg-indigo-50 p-4 space-y-2 text-sm">
+                            <div className="flex justify-between font-semibold text-gray-800">
+                                <span>Family money this month</span>
+                                <span className={familyResult < 0 ? 'text-red-600' : 'text-green-600'}>${familyResult.toFixed(2)}</span>
+                            </div>
+                            <label className="text-xs font-semibold text-gray-500 block">To Family Savings (use − to take from savings)</label>
+                            <input type="number" inputMode="decimal" placeholder="0.00" value={savAmt} onChange={e => setSavAmt(e.target.value)}
+                                className="w-full px-3 py-2 border-2 border-gray-200 rounded-lg" />
+                            <div className="text-xs text-gray-600">Each bank's share: ${((familyResult - savNum) / 2).toFixed(2)}</div>
+                            {pool.map(q => (
+                                <div key={q.uid} className="text-xs text-gray-600">
+                                    {q.name}: {trueUpOf(q) >= 0 ? 'reimbursed ' : 'pays back '}${Math.abs(trueUpOf(q)).toFixed(2)}
+                                </div>
+                            ))}
+                        </div>
+                    )}
+                    <button onClick={confirmNewMonth} className="w-full py-3 rounded-lg font-semibold text-white bg-indigo-600 hover:bg-indigo-700">
                                     Archive and start new month
                                 </button>
                                 <div className="flex justify-end">
@@ -1966,6 +2037,12 @@ const transaction = {
                                     className="w-full px-3 py-2 border-2 border-gray-200 rounded-lg bg-white">
                                     <option value="">None</option>
                                     {accounts.filter(a => a.owner === user.uid).map(a => <option key={a.key} value={a.key}>{a.name}</option>)}
+                                </select>
+                                <div className="text-xs font-semibold text-gray-500">Main bank account (family money settles here)</div>
+                                <select value={me.mainAcc || ''} onChange={e => db.ref(base + '/people/' + user.uid + '/mainAcc').set(e.target.value || null)}
+                                    className="w-full px-3 py-2 border-2 border-gray-200 rounded-lg bg-white">
+                                    <option value="">Not set</option>
+                                    {accounts.filter(a => a.owner === user.uid && a.type === 'bank').map(a => <option key={a.key} value={a.key}>{a.name}</option>)}
                                 </select>
                             </div>
                             <div className="bg-white rounded-2xl shadow-lg p-6 space-y-3">
