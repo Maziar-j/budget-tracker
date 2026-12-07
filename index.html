@@ -1049,12 +1049,12 @@ const transaction = {
                     const a = acc(t.accountId);
                     if (!a) return;
                     if (t.type === 'add') {
-                        if (a.type !== 'card' && t.timestamp > (a.asOf || 0)) add(a.key, t.amount);
+                        if (a.type !== 'card') add(a.key, t.amount);
                     } else if (t.type === 'subtract' && t.split !== 'personal') {
                         if (a.type === 'card') {
                             if (!t.paid) add(a.key, -t.amount);
-                            else { const b = acc(t.paidFrom); if (b && t.paidAt > (b.asOf || 0)) add(b.key, -t.amount); }
-                        } else if (t.timestamp > (a.asOf || 0)) add(a.key, -t.amount);
+                            else { const b = acc(t.paidFrom); if (b) add(b.key, -t.amount); }
+                        } else add(a.key, -t.amount);
                     }
                 });
                 return m;
