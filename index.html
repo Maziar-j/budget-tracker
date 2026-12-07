@@ -738,6 +738,7 @@
             const [currentMonthKey, setCurrentMonthKey] = useState(null); // e.g. "2026-11"
             const [showNewMonth, setShowNewMonth] = useState(false);
             const [savAmt, setSavAmt] = useState('');
+            const [tryAmt, setTryAmt] = useState('');
             const [closingKey, setClosingKey] = useState('');
             const [startingKey, setStartingKey] = useState('');
 
@@ -1025,6 +1026,14 @@ const transaction = {
             });
             const familyResult = pool.reduce((s, q) => s + q.pos, 0);
             const trueUpOf = q => familyResult / 2 - q.pos;   // + = they get reimbursed, - = they pay
+            const tryNum = parseFloat(tryAmt) || 0;
+            // who sends whom at month end (independent of the savings amount)
+            const payback = (() => {
+                if (pool.length !== 2) return null;
+                const t = trueUpOf(pool[0]);
+                if (Math.abs(t) < 0.005) return null;
+                return t < 0 ? { from: pool[0].name, to: pool[1].name, amount: -t } : { from: pool[1].name, to: pool[0].name, amount: t };
+            })();
             const savAcc = accounts.find(a => a.type === 'savings');
             const savNum = parseFloat(savAmt) || 0;           // + into savings, - out of savings
 
@@ -1708,14 +1717,41 @@ const transaction = {
                                                 <span className="font-semibold">{q.main ? '$' + balanceOf(q.main).toFixed(2) : '—'}</span></div>
                                             <div className="flex justify-between text-sm"><span className="text-gray-600">Sustained for family so far</span>
                                                 <span className="font-semibold">${(q.paid - q.inc).toFixed(2)}</span></div>
-                                            <div className="flex justify-between text-sm"><span className="text-gray-600">Month-end true-up</span>
-                                                <span className={`font-semibold ${trueUpOf(q) >= 0 ? 'text-green-600' : 'text-red-600'}`}>{trueUpOf(q) >= 0 ? '+' : '−'}${Math.abs(trueUpOf(q)).toFixed(2)}</span></div>
+                                            
                                             <div className="flex justify-between text-sm"><span className="text-gray-600">💳 Card debt</span>
                                                 <span className="font-semibold text-red-600">-${cards.toFixed(2)}</span></div>
                                         </div>
                                     );
                                 })}
                                 {pool.some(q => !q.main) && <p className="text-xs text-orange-700">Set your main bank account in the Me tab so month-end can settle.</p>}
+                        {pool.length === 2 && (
+                            <div className="bg-white rounded-2xl shadow-lg p-6 space-y-3">
+                                <h3 className="text-lg font-bold text-gray-800">🧪 Try a savings amount</h3>
+                                <p className="text-xs text-gray-500">Type an amount to see what would happen at month end. Nothing is saved or changed.</p>
+                                <input type="number" inputMode="decimal" placeholder="Amount to Family Savings (− to take out)" value={tryAmt}
+                                    onChange={e => setTryAmt(e.target.value)}
+                                    className="w-full px-3 py-2 border-2 border-gray-200 rounded-lg" />
+                                <div className="rounded-xl bg-indigo-50 p-4 space-y-1 text-sm">
+                                    <div className="flex justify-between"><span className="text-gray-600">Family money</span><span className="font-semibold">${familyResult.toFixed(2)}</span></div>
+                                    <div className="flex justify-between"><span className="text-gray-600">To Family Savings</span><span className="font-semibold">${tryNum.toFixed(2)}</span></div>
+                                    <div className="flex justify-between"><span className="text-gray-600">Left to split</span><span className="font-semibold">${(familyResult - tryNum).toFixed(2)}</span></div>
+                                    <div className="flex justify-between"><span className="text-gray-600">Each person's half</span><span className="font-semibold">${((familyResult - tryNum) / 2).toFixed(2)}</span></div>
+                                    {payback
+                                        ? <div className="pt-1 font-semibold text-gray-800">{payback.from} sends {payback.to} ${payback.amount.toFixed(2)}</div>
+                                        : <div className="pt-1 text-xs text-gray-600">No one needs to send anything.</div>}
+                                    {pool.map(q => {
+                                        const ch = trueUpOf(q) - tryNum / 2;
+                                        return (
+                                            <div key={q.uid} className="flex justify-between">
+                                                <span className="text-gray-600">{q.name}'s main bank</span>
+                                                <span className={`font-semibold ${ch >= 0 ? 'text-green-600' : 'text-red-600'}`}>{ch >= 0 ? 'receives ' : 'pays out '}${Math.abs(ch).toFixed(2)}</span>
+                                            </div>
+                                        );
+                                    })}
+                                    {savAcc && <div className="flex justify-between pt-1"><span className="text-gray-600">{savAcc.name} would be</span><span className="font-semibold">${(balanceOf(savAcc) + tryNum).toFixed(2)}</span></div>}
+                                </div>
+                            </div>
+                        )}
                             </div>
                         )}
                         {activeTab === 'archive' && ledgerView === 'networth' && (
@@ -1724,17 +1760,7 @@ const transaction = {
                                     <div className="text-xs font-semibold text-gray-500">Family net worth</div>
                                     <div className="text-4xl font-bold text-gray-800">${familyNetAll.toFixed(2)}</div>
                                 </div>
-                                <div className="bg-white rounded-2xl shadow-lg p-6">
-                                    <h3 className="text-lg font-bold text-gray-800 mb-3">🤝 Settle up</h3>
-                                    {owes.length === 0 && <p className="text-sm text-gray-400">All even.</p>}
-                                    {owes.map((o, i) => (
-                                        <div key={i} className="flex justify-between items-center p-3 bg-gray-50 rounded-lg mb-2">
-                                            <span className="text-sm font-semibold text-gray-800">{nameOf(o.from)} → {nameOf(o.to)}: ${o.amount.toFixed(2)}</span>
-                                            <button onClick={() => setSettle({ ...o, fromAcc: defaultAccOf(o.from), toAcc: defaultAccOf(o.to) })}
-                                                className="text-xs font-semibold text-indigo-600 underline">Settle</button>
-                                        </div>
-                                    ))}
-                                </div>
+                                
                                 <div className="bg-white rounded-2xl shadow-lg p-6 space-y-2">
                                     <div className="flex justify-between items-baseline">
                                         <h3 className="text-lg font-bold text-gray-800">🏠 Family money</h3>
@@ -1993,15 +2019,22 @@ const transaction = {
                                 <span>Family money this month</span>
                                 <span className={familyResult < 0 ? 'text-red-600' : 'text-green-600'}>${familyResult.toFixed(2)}</span>
                             </div>
-                            <label className="text-xs font-semibold text-gray-500 block">To Family Savings (use − to take from savings)</label>
+                            <label className="text-xs font-semibold text-gray-500 block">How much to Family Savings? (use − to take from savings)</label>
                             <input type="number" inputMode="decimal" placeholder="0.00" value={savAmt} onChange={e => setSavAmt(e.target.value)}
                                 className="w-full px-3 py-2 border-2 border-gray-200 rounded-lg" />
-                            <div className="text-xs text-gray-600">Each bank's share: ${((familyResult - savNum) / 2).toFixed(2)}</div>
-                            {pool.map(q => (
-                                <div key={q.uid} className="text-xs text-gray-600">
-                                    {q.name}: {trueUpOf(q) >= 0 ? 'reimbursed ' : 'pays back '}${Math.abs(trueUpOf(q)).toFixed(2)}
-                                </div>
-                            ))}
+                            <div className="flex justify-between text-gray-700"><span>Left to split between you</span><span className="font-semibold">${(familyResult - savNum).toFixed(2)}</span></div>
+                            <div className="text-xs text-gray-600">Each person's half: ${((familyResult - savNum) / 2).toFixed(2)}</div>
+                            {payback
+                                ? <div className="font-semibold text-gray-800">{payback.from} sends {payback.to} ${payback.amount.toFixed(2)}</div>
+                                : <div className="text-xs text-gray-600">No one needs to send anything.</div>}
+                            {pool.map(q => {
+                                const ch = trueUpOf(q) - savNum / 2;
+                                return (
+                                    <div key={q.uid} className="text-xs text-gray-600">
+                                        {q.name}'s main bank: {ch >= 0 ? 'receives ' : 'pays out '}${Math.abs(ch).toFixed(2)}
+                                    </div>
+                                );
+                            })}
                         </div>
                     )}
                     <button onClick={confirmNewMonth} className="w-full py-3 rounded-lg font-semibold text-white bg-indigo-600 hover:bg-indigo-700">
@@ -2135,7 +2168,7 @@ const transaction = {
                                 </select>
                                 <input type="number" inputMode="decimal" placeholder="Amount" value={xfer.amount} onChange={e => setXfer({ ...xfer, amount: e.target.value })} className="w-full px-3 py-2 border-2 border-gray-200 rounded-lg" />
                                 <button onClick={doTransfer} className="w-full py-3 rounded-lg font-semibold text-white bg-indigo-600 hover:bg-indigo-700">Move money</button>
-                                <p className="text-xs text-gray-500">Moving money to the other person's account counts toward settling up.</p>
+                                <p className="text-xs text-gray-500">Moving money between accounts is not an expense or income, and doesn't change the family result.</p>
                             </div>
                         </div>
                     )}
@@ -2148,24 +2181,6 @@ const transaction = {
                                     <button key={a.key} onClick={() => markPaid(payTx, a.key)} className="w-full py-3 rounded-lg font-semibold text-indigo-700 bg-indigo-50">{a.name}</button>
                                 ))}
                                 <button onClick={() => markPaid(payTx, null)} className="w-full text-xs font-semibold text-gray-500 underline">Mark paid, no account</button>
-                            </div>
-                        </div>
-                    )}
-
-                    {settle && (
-                        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-40 p-4" onClick={() => setSettle(null)}>
-                            <div className="bg-white rounded-2xl shadow-xl max-w-sm w-full p-6 space-y-3" onClick={e => e.stopPropagation()}>
-                                <h3 className="font-bold text-lg text-gray-800">{nameOf(settle.from)} pays {nameOf(settle.to)} ${settle.amount.toFixed(2)}</h3>
-                                {[['fromAcc', settle.from, 'From account'], ['toAcc', settle.to, 'Into account']].map(([k, uid, l]) => (
-                                    <div key={k}>
-                                        <div className="text-xs font-semibold text-gray-500 mb-1">{l} ({nameOf(uid)})</div>
-                                        <select value={settle[k] || ''} onChange={e => setSettle({ ...settle, [k]: e.target.value })} className="w-full px-3 py-2 border-2 border-gray-200 rounded-lg bg-white">
-                                            <option value="">Skip</option>
-                                            {accounts.filter(a => a.owner === uid && isCash(a) && a.type !== 'gift' && a.type !== 'pocket').map(a => <option key={a.key} value={a.key}>{a.name}</option>)}
-                                        </select>
-                                    </div>
-                                ))}
-                                <button onClick={confirmSettle} className="w-full py-3 rounded-lg font-semibold text-white bg-indigo-600 hover:bg-indigo-700">Record settlement</button>
                             </div>
                         </div>
                     )}
