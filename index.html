@@ -1028,6 +1028,29 @@ const transaction = {
             const savAcc = accounts.find(a => a.type === 'savings');
             const savNum = parseFloat(savAmt) || 0;           // + into savings, - out of savings
 
+            // ---- Personal net worth: take family income/expenses OUT of personal accounts ----
+            // Mirrors what balanceOf / cardDebtOf already count, so exactly the family money
+            // that is sitting inside a person's accounts or cards is removed from their total.
+            const familyInAccounts = uid => {
+                let r = 0;
+                transactions.forEach(t => {
+                    if (t.payer !== uid) return;
+                    const a = acc(t.accountId);
+                    if (!a) return;
+                    if (t.type === 'add') {
+                        if (a.type !== 'card' && t.timestamp > (a.asOf || 0)) r += t.amount;
+                    } else if (t.type === 'subtract' && t.split !== 'personal') {
+                        if (a.type === 'card') {
+                            if (!t.paid) r -= t.amount;
+                            else { const b = acc(t.paidFrom); if (b && t.paidAt > (b.asOf || 0)) r -= t.amount; }
+                        } else if (t.timestamp > (a.asOf || 0)) r -= t.amount;
+                    }
+                });
+                return r;
+            };
+            const personalNetOf = uid => netWorthOf(uid).net - familyInAccounts(uid);
+            const familyNetAll = people.reduce((s, p) => s + personalNetOf(p.uid), 0) + netWorthOf('family').net + familyResult;
+
             const defaultAccOf = uid => (people.find(p => p.uid === uid) || {}).defaultAcc || '';
             const curPayer = payer || user.uid;
             const curAcc = accId || defaultAccOf(curPayer);
@@ -1696,7 +1719,7 @@ const transaction = {
                             <div className="space-y-4">
                                 <div className="bg-white rounded-2xl shadow-lg p-6 text-center">
                                     <div className="text-xs font-semibold text-gray-500">Family net worth</div>
-                                    <div className="text-4xl font-bold text-gray-800">${familyNet.toFixed(2)}</div>
+                                    <div className="text-4xl font-bold text-gray-800">${familyNetAll.toFixed(2)}</div>
                                 </div>
                                 <div className="bg-white rounded-2xl shadow-lg p-6">
                                     <h3 className="text-lg font-bold text-gray-800 mb-3">🤝 Settle up</h3>
@@ -1709,15 +1732,29 @@ const transaction = {
                                         </div>
                                     ))}
                                 </div>
+                                <div className="bg-white rounded-2xl shadow-lg p-6 space-y-2">
+                                    <div className="flex justify-between items-baseline">
+                                        <h3 className="text-lg font-bold text-gray-800">🏠 Family money</h3>
+                                        <span className={`text-xl font-bold ${familyResult < 0 ? 'text-red-600' : 'text-gray-800'}`}>${familyResult.toFixed(2)}</span>
+                                    </div>
+                                    <div className="text-xs text-gray-500">Income − shared expenses for {monthKeyToLabel(trackedMonthKey)}. At month end it is split 50-50 into the main accounts (after any amount you send to savings).</div>
+                                    {pool.map(q => (
+                                        <div key={q.uid} className="flex justify-between text-sm py-1">
+                                            <span className="text-gray-600">{q.name}</span>
+                                            <span className="text-xs text-gray-500">received ${q.inc.toFixed(2)} · paid ${q.paid.toFixed(2)}</span>
+                                        </div>
+                                    ))}
+                                </div>
                                 {[...people.map(p => p.uid), 'family'].map(uid => {
                                     const w = netWorthOf(uid);
+                                    const fam = uid === 'family' ? 0 : familyInAccounts(uid);
                                     const list = accounts.filter(a => a.owner === uid);
                                     if (uid === 'family' && list.length === 0) return null;
                                     return (
                                         <div key={uid} className="bg-white rounded-2xl shadow-lg p-6">
                                             <div className="flex justify-between items-baseline mb-3">
                                                 <h3 className="text-lg font-bold text-gray-800">{nameOf(uid)}</h3>
-                                                <span className="text-xl font-bold text-gray-800">${w.net.toFixed(2)}</span>
+                                                <span className="text-xl font-bold text-gray-800">${(w.net - fam).toFixed(2)}</span>
                                             </div>
                                             {list.map(a => (
                                                 <div key={a.key} className="flex justify-between text-sm py-1">
@@ -1726,6 +1763,9 @@ const transaction = {
                                                 </div>
                                             ))}
                                             <div className="text-xs text-gray-500 mt-2">Cash ${w.cash.toFixed(2)} − card debt ${w.debt.toFixed(2)}</div>
+                                            {uid !== 'family' && fam !== 0 && (
+                                                <div className="text-xs text-gray-500">Not counted here (family money): {fam < 0 ? 'covered for the family ' : 'received for the family '}${Math.abs(fam).toFixed(2)}</div>
+                                            )}
                                         </div>
                                     );
                                 })}
