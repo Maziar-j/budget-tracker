@@ -668,6 +668,10 @@
             const [xfer, setXfer] = useState({ from: '', to: '', amount: '' });
             const [catSort, setCatSort] = useState('big');
             const [openCat, setOpenCat] = useState({});
+            const [catSearch, setCatSearch] = useState('');
+            const [showArchive, setShowArchive] = useState(false);
+            const [pieMonth, setPieMonth] = useState('current');
+            const [editTx, setEditTx] = useState(null);
 
             useEffect(() => {   // register me in the household once
                 db.ref(base + '/people/' + user.uid).once('value').then(s => {
@@ -817,6 +821,10 @@
                     return;
                 }
 
+                if (payerAccounts.length > 0 && !payerAccounts.some(a => a.key === curAcc)) {
+                    alert('Please choose which account this entry is for.');
+                    return;
+                }
                 const chosen = acc(curAcc);
 const transaction = {
     type: txType, amount: value, description: description.trim(),
@@ -831,6 +839,7 @@ const transaction = {
                 setDescription('');
                 setCategory('');
                 setPersonal(false);
+                setAccId('');
 
                 try {
                     setSyncStatus('syncing');
@@ -906,7 +915,7 @@ const transaction = {
             
                 const adj = {};   // account key -> change applied at close
                 if (people.length === 2) {
-                    if (savNum !== 0 && !savAcc) { alert('Add a "Family savings" account in the Me tab first, or set the savings amount to 0.'); return; }
+                    if (savNum !== 0 && !savAcc) { alert('Add a "Savings" account in the Me tab first, or set the savings amount to 0.'); return; }
                     pool.forEach(q => { adj[q.main.key] = (adj[q.main.key] || 0) - savNum / 2 + trueUpOf(q); });
                     if (savNum !== 0) adj[savAcc.key] = (adj[savAcc.key] || 0) + savNum;
                 }
@@ -1059,13 +1068,26 @@ const transaction = {
                 });
                 return m;
             })();
+            // Net worth of one account = balance minus the family money sitting inside it (same as the Net Worth tab)
+            const netBal = a => balanceOf(a) - (familyEffect[a.key] || 0);
+            /* twocents-patch-v2 */
+            // What the bank app shows: the person's ticked accounts (Me tab), with ALL income/expenses logged so far
+            const bankViewOf = uid => {
+                const ps = (people.find(x => x.uid === uid) || {}).totalSel || {};
+                const list = accounts.filter(a => (a.owner === uid || a.owner === 'family') && ps[a.key] && a.type !== 'card');
+                return {
+                    count: list.length,
+                    total: list.filter(a => !(a.type === 'pocket' && ps[a.parent]))   // a pot is already inside its bank
+                               .reduce((s, a) => s + balanceOf(a), 0),
+                };
+            };
             const familyInAccounts = uid => accounts.filter(a => a.owner === uid).reduce((s, a) => s + (familyEffect[a.key] || 0), 0);
             const personalNetOf = uid => netWorthOf(uid).cash - accounts.filter(a => a.owner === uid && isCash(a) && a.type !== 'pocket').reduce((s, a) => s + (familyEffect[a.key] || 0), 0);
             const familyNetAll = people.reduce((s, p) => s + personalNetOf(p.uid), 0) + netWorthOf('family').net + familyResult;
 
             const defaultAccOf = uid => (people.find(p => p.uid === uid) || {}).defaultAcc || '';
             const curPayer = payer || user.uid;
-            const curAcc = accId || defaultAccOf(curPayer);
+            const curAcc = accId;   // must be chosen on every entry
             const payerAccounts = accounts.filter(a => a.owner === curPayer && a.type !== 'pocket' && (txType === 'subtract' || (a.type !== 'card' && a.type !== 'gift')));
 
             const markPaid = async (tx, bankId) => {
@@ -1092,10 +1114,10 @@ const transaction = {
                 setAccForm({ ...accForm, name: '', balance: '', expiry: '' });
             };
             const editBalance = async a => {   // re-dates the account: older payments stop counting
-                const v = window.prompt('How much is in "' + a.name + '" right now?', balanceOf(a).toFixed(2));
+                const v = window.prompt('What is "' + a.name + '" worth right now? (your own money, family money not included)', netBal(a).toFixed(2));
                 const n = parseFloat(v);
                 if (v === null || isNaN(n)) return;
-                await db.ref(base + '/accounts/' + a.key).update({ balance: n, asOf: Date.now() });
+                await db.ref(base + '/accounts/' + a.key).update({ balance: n + (familyEffect[a.key] || 0), asOf: Date.now() });   // stored so that the net worth shown equals what you typed
             };
             const removeAccount = async a => {
                 if (window.confirm('Remove "' + a.name + '"?')) await db.ref(base + '/accounts/' + a.key).remove();
@@ -1106,8 +1128,10 @@ const transaction = {
             const sel = me.totalSel || {};
             const toggleSel = a => db.ref(base + '/people/' + user.uid + '/totalSel/' + a.key).set(sel[a.key] ? null : true);
             const selAccounts = accounts.filter(a => (a.owner === user.uid || a.owner === 'family') && sel[a.key]);
-            const selTotal = selAccounts.reduce((s, a) => s + (a.type === 'card' ? -cardDebtOf(a) : balanceOf(a)), 0);
-            const freeOf = a => balanceOf(a) - accounts.filter(p => p.type === 'pocket' && p.parent === a.key).reduce((s, p) => s + balanceOf(p), 0);
+            const selTotal = selAccounts
+                .filter(a => !(a.type === 'pocket' && sel[a.parent]))   // a pot is already inside its bank
+                .reduce((s, a) => s + (a.type === 'card' ? -(cardDebtOf(a) + (familyEffect[a.key] || 0)) : netBal(a)), 0);
+            const freeOf = a => netBal(a) - accounts.filter(p => p.type === 'pocket' && p.parent === a.key).reduce((s, p) => s + balanceOf(p), 0);
             const freeNote = a => accounts.some(p => p.type === 'pocket' && p.parent === a.key)
                 ? <span className="text-xs text-gray-500">free ${freeOf(a).toFixed(2)}</span> : null;
             const doTransfer = async () => {
@@ -1186,6 +1210,13 @@ const transaction = {
                 if (!categoryDetail) return [];
                 const { scope, category: cat } = categoryDetail;
 
+                if (scope === 'hist') {
+                    const m = history.find(h => h.key === categoryDetail.histKey);
+                    return (m ? (m.transactions || []) : [])
+                        .filter(t => t.type === 'subtract' && (t.category || 'Other') === cat)
+                        .sort((a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+                }
+
                 if (scope === 'month') {
                     return transactions.filter(vis)
                         .filter(t => t.type === 'subtract' && (t.category || 'Other') === cat)
@@ -1255,6 +1286,115 @@ const transaction = {
                 }
                 return points;
             }, [history, transactions, trackedMonthKey]);
+
+            /* twocents-patch-v1 */
+            // ---- Edit an entry on the Home tab ----
+            const accIcon = a => a.type === 'card' ? '💳' : a.type === 'paypal' ? '🅿️' : a.type === 'gift' ? '🎁' : a.type === 'pocket' ? '🎯' : '🏦';
+            const startEdit = t => setEditTx({
+                key: t.key, type: t.type, amount: String(t.amount), description: t.description || '',
+                category: t.category || '', payer: t.payer || user.uid,
+                accountId: t.accountId || '', origAccountId: t.accountId || '',
+                personal: t.split === 'personal',
+            });
+            const editAccounts = editTx
+                ? accounts.filter(a => a.owner === editTx.payer && a.type !== 'pocket' &&
+                    (editTx.type === 'subtract' || (a.type !== 'card' && a.type !== 'gift')))
+                : [];
+            const saveEdit = async () => {
+                if (!requireDb()) return;
+                const ed = editTx;
+                const value = parseFloat(ed.amount);
+                if (!value || value <= 0) { alert('Please enter a valid amount'); return; }
+                if (ed.type === 'subtract' && !ed.category) { alert('Please pick a category'); return; }
+                const upd = {
+                    amount: value,
+                    description: ed.description.trim(),
+                    category: ed.type === 'add' ? 'Income' : ed.category,
+                    payer: ed.payer,
+                    accountId: ed.accountId || null,
+                    split: (ed.type === 'subtract' && ed.personal) ? 'personal' : 'split',
+                };
+                // If the account changed, reset the paid status the same way a new entry would
+                if (ed.type === 'subtract' && (ed.accountId || '') !== (ed.origAccountId || '')) {
+                    upd.paid = isCash(acc(ed.accountId));
+                    upd.paidFrom = null;
+                    upd.paidAt = null;
+                }
+                try {
+                    setSyncStatus('syncing');
+                    await db.ref(base + '/transactions/' + ed.key).update(upd);
+                    setSyncStatus('synced');
+                    setEditTx(null);
+                } catch (error) {
+                    handleDbError('editing transaction')(error);
+                    alert('Failed to save changes: ' + (error.message || error));
+                }
+            };
+            const deleteFromEdit = async () => {
+                if (!requireDb()) return;
+                if (!window.confirm('Delete this transaction?')) return;
+                try {
+                    await db.ref(base + '/transactions/' + editTx.key).remove();
+                    setEditTx(null);
+                } catch (error) {
+                    alert('Failed to delete transaction: ' + (error.message || error));
+                }
+            };
+
+            // ---- Costs by category: sort the categories themselves, not only the entries inside ----
+            const categoriesSorted = (() => {
+                const rows = allCategories.map(c => {
+                    const items = transactions.filter(t => t.type === 'subtract' && (t.category || 'Other') === c.name);
+                    return {
+                        c,
+                        total: items.reduce((s, t) => s + t.amount, 0),
+                        newest: items.reduce((m, t) => Math.max(m, t.timestamp || 0), 0),
+                    };
+                });
+                rows.sort(
+                    catSort === 'big' ? (a, b) => b.total - a.total
+                    : catSort === 'az' ? (a, b) => a.c.name.localeCompare(b.c.name)
+                    : (a, b) => b.newest - a.newest);
+                return rows.map(r => r.c);
+            })();
+
+            // ---- Search entries (this month + archive) ----
+            const searching = catSearch.trim().length > 0;
+            const searchResults = (() => {
+                if (!searching) return [];
+                const words = catSearch.toLowerCase().split(/\s+/).filter(Boolean);
+                const curLabel = monthKeyToLabel(trackedMonthKey);
+                const everything = [
+                    ...transactions.map(t => ({ ...t, monthLabel: curLabel })),
+                    ...history.flatMap(m => (m.transactions || []).map(t => ({ ...t, monthLabel: m.month }))),
+                ];
+                const label = t => t.description || t.category || '';
+                const found = everything.filter(t => {
+                    const hay = [
+                        t.description, t.category, t.type === 'add' ? 'income' : 'expense',
+                        t.payer ? nameOf(t.payer) : '', acc(t.accountId) ? acc(t.accountId).name : '',
+                        t.date, t.monthLabel, (Number(t.amount) || 0).toFixed(2),
+                    ].join(' ').toLowerCase();
+                    return words.every(w => hay.includes(w));
+                });
+                found.sort(
+                    catSort === 'big' ? (a, b) => (b.amount || 0) - (a.amount || 0)
+                    : catSort === 'az' ? (a, b) => label(a).localeCompare(label(b))
+                    : (a, b) => (b.timestamp || 0) - (a.timestamp || 0));
+                return found.slice(0, 200);
+            })();
+
+            // ---- Top pie chart: pick which month to show ----
+            const pieHist = pieMonth === 'current' ? null : history.find(h => h.key === pieMonth);
+            const pieLabel = pieHist ? pieHist.month : monthKeyToLabel(trackedMonthKey);
+            const pieTotals = (() => {
+                if (!pieHist) return monthCategoryTotals;
+                const map = {};
+                (pieHist.transactions || []).forEach(t => {
+                    if (t.type === 'subtract') map[t.category || 'Other'] = (map[t.category || 'Other'] || 0) + t.amount;
+                });
+                return map;
+            })();
 
             const resetAllTimeChart = async () => {
                 if (!requireDb()) return;
@@ -1479,8 +1619,9 @@ const transaction = {
                                                     {people.map(p => <option key={p.uid} value={p.uid}>{p.name}</option>)}
                                                 </select>
                                                 <select value={curAcc} onChange={e => setAccId(e.target.value)}
+                                    style={curAcc ? undefined : { borderColor: '#E5484D' }}
                                                     className="flex-1 min-w-0 px-3 py-2 border-2 border-gray-200 rounded-lg bg-white text-sm">
-                                                    <option value="">No account</option>
+                                                    <option value="">Choose account…</option>
                                                     {payerAccounts.map(a => <option key={a.key} value={a.key}>{a.type === 'card' ? '💳' : a.type === 'paypal' ? '🅿️' : a.type === 'gift' ? '🎁' : a.type === 'pocket' ? '🎯' : '🏦'} {a.name}</option>)}
                                                 </select>
                                             </div>
@@ -1568,6 +1709,11 @@ const transaction = {
                                                             {t.type === 'add' ? '+' : '-'}${t.amount.toFixed(2)}
                                                         </div>
                                                         <button
+                                                            onClick={() => startEdit(t)}
+                                                            className="text-indigo-600 hover:bg-indigo-50 p-2 rounded-lg transition-colors"
+                                                            title="Edit transaction"
+                                                        >✏️</button>
+                                                        <button
                                                             onClick={() => deleteTransaction(t.key)}
                                                             className="text-red-500 hover:text-red-700 hover:bg-red-50 p-2 rounded-lg transition-colors"
                                                             title="Delete transaction"
@@ -1597,10 +1743,42 @@ const transaction = {
             <option value="az">A–Z</option>
         </select>
     </div>
-    {Object.keys(monthCategoryTotals).length === 0 && (
+    <input
+        type="text"
+        placeholder="🔍 Search entries (name, category, amount, person…)"
+        value={catSearch}
+        onChange={e => setCatSearch(e.target.value)}
+        className="w-full px-4 py-2.5 mb-3 border-2 border-gray-200 rounded-lg text-sm"
+    />
+    {searching && (
+        <div className="space-y-1">
+            <div className="text-xs text-gray-500 mb-1">
+                {searchResults.length} {searchResults.length === 1 ? 'entry' : 'entries'} found · this month and archive
+            </div>
+            {searchResults.length === 0 && (
+                <p className="text-gray-400 text-sm text-center py-6">No entries found.</p>
+            )}
+            {searchResults.map((t, i) => (
+                <div key={(t.key || 'x') + '-' + i} className="flex justify-between items-center text-sm p-3 bg-gray-50 rounded-lg">
+                    <div className="min-w-0">
+                        <div className="font-semibold text-gray-800 truncate">
+                            {t.type === 'add' ? '💰' : (CATEGORY_ICON[t.category] || '🔖')} {t.description || t.category}
+                        </div>
+                        <div className="text-xs text-gray-500">
+                            {t.category}{t.payer ? ' · ' + nameOf(t.payer) : ''} · {t.date} · {t.monthLabel}
+                        </div>
+                    </div>
+                    <span className={`font-semibold ml-3 flex-shrink-0 ${t.type === 'add' ? 'text-green-600' : 'text-red-600'}`}>
+                        {t.type === 'add' ? '+' : '-'}${(Number(t.amount) || 0).toFixed(2)}
+                    </span>
+                </div>
+            ))}
+        </div>
+    )}
+    {!searching && Object.keys(monthCategoryTotals).length === 0 && (
         <p className="text-gray-400 text-sm text-center py-6">No expenses logged this month yet.</p>
     )}
-    {allCategories.map(c => {
+    {!searching && categoriesSorted.map(c => {
         const items = transactions.filter(vis).filter(t => t.type === 'subtract' && (t.category || 'Other') === c.name);
         if (items.length === 0) return null;
         const label = t => t.description || c.name;
@@ -1642,12 +1820,27 @@ const transaction = {
     })}
 </div>
 
-                                <PieChart
-                                    title="This Month — Spending by Category"
-                                    dataMap={monthCategoryTotals}
-                                    emptyLabel="No expenses logged this month yet."
-                                    onSliceClick={(cat) => setCategoryDetail({ scope: 'month', category: cat })}
-                                />
+                                <div>
+                                    <div className="flex items-center justify-between mb-2 px-1 gap-2">
+                                        <span className="text-xs font-semibold text-gray-500">Month shown</span>
+                                        <select
+                                            value={pieHist ? pieMonth : 'current'}
+                                            onChange={e => setPieMonth(e.target.value)}
+                                            className="px-2 py-1.5 border-2 border-gray-200 rounded-lg bg-white text-xs font-semibold"
+                                        >
+                                            <option value="current">{monthKeyToLabel(trackedMonthKey)} (current)</option>
+                                            {history.map(h => <option key={h.key} value={h.key}>{h.month}</option>)}
+                                        </select>
+                                    </div>
+                                    <PieChart
+                                        title={pieHist ? pieLabel + ' — Spending by Category' : 'This Month — Spending by Category'}
+                                        dataMap={pieTotals}
+                                        emptyLabel={pieHist ? 'No expenses in this month.' : 'No expenses logged this month yet.'}
+                                        onSliceClick={(cat) => setCategoryDetail(pieHist
+                                            ? { scope: 'hist', category: cat, histKey: pieMonth, histLabel: pieLabel }
+                                            : { scope: 'month', category: cat })}
+                                    />
+                                </div>
 
                                 <div>
                                     <PieChart
@@ -1695,7 +1888,7 @@ const transaction = {
 
                         {activeTab === 'archive' && (
                             <div className="flex gap-2 mb-4">
-                                {[['family', '📅 Month'], ['networth', '💎 Net Worth'], ['archive', '📦 Archive']].map(([id, l]) => (
+                                {[['family', '📅 Month'], ['networth', '💎 Net Worth']].map(([id, l]) => (
                                     <button key={id} onClick={() => setLedgerView(id)}
                                         className={`flex-1 py-2 rounded-lg font-semibold text-sm border-2 ${ledgerView === id ? 'bg-indigo-600 border-indigo-600 text-white' : 'border-gray-200 text-gray-500 bg-white'}`}>{l}</button>
                                 ))}
@@ -1715,7 +1908,23 @@ const transaction = {
                                             <h3 className="text-lg font-bold text-gray-800">{q.name}</h3>
                                             <div className="flex justify-between text-sm"><span className="text-gray-600">🏦 {q.main ? q.main.name : 'No main account set'}</span>
                                                 <span className="font-semibold">{q.main ? '$' + balanceOf(q.main).toFixed(2) : '—'}</span></div>
-                                            <div className="flex justify-between text-sm"><span className="text-gray-600">Sustained for family so far</span>
+                                            {(() => {
+                                                const bv = bankViewOf(q.uid);
+                                                return (
+                                                    <div className="rounded-xl bg-indigo-50 p-3">
+                                                        <div className="flex justify-between items-baseline text-sm">
+                                                            <span className="font-semibold text-gray-800">Currently, you see this in your account</span>
+                                                            <span className="font-bold text-gray-800">{bv.count ? '$' + bv.total.toFixed(2) : '—'}</span>
+                                                        </div>
+                                                        <div className="text-xs text-gray-500 mt-1">
+                                                            {bv.count
+                                                                ? 'Your ticked accounts from the Me tab, with all income and expenses so far this month.'
+                                                                : 'Tick your accounts in the Me tab to see this.'}
+                                                        </div>
+                                                    </div>
+                                                );
+                                            })()}
+                                            <div className="flex justify-between text-sm"><span className="text-gray-600">Paid for the family so far</span>
                                                 <span className="font-semibold">${(q.paid - q.inc).toFixed(2)}</span></div>
                                             
                                             <div>
@@ -1736,12 +1945,12 @@ const transaction = {
                             <div className="bg-white rounded-2xl shadow-lg p-6 space-y-3">
                                 <h3 className="text-lg font-bold text-gray-800">🧪 Try a savings amount</h3>
                                 <p className="text-xs text-gray-500">Type an amount to see what would happen at month end. Nothing is saved or changed.</p>
-                                <input type="number" inputMode="decimal" placeholder="Amount to Family Savings (− to take out)" value={tryAmt}
+                                <input type="number" inputMode="decimal" placeholder="Amount to Savings (− to take out)" value={tryAmt}
                                     onChange={e => setTryAmt(e.target.value)}
                                     className="w-full px-3 py-2 border-2 border-gray-200 rounded-lg" />
                                 <div className="rounded-xl bg-indigo-50 p-4 space-y-1 text-sm">
                                     <div className="flex justify-between"><span className="text-gray-600">Family money</span><span className="font-semibold">${familyResult.toFixed(2)}</span></div>
-                                    <div className="flex justify-between"><span className="text-gray-600">To Family Savings</span><span className="font-semibold">${tryNum.toFixed(2)}</span></div>
+                                    <div className="flex justify-between"><span className="text-gray-600">To Savings</span><span className="font-semibold">${tryNum.toFixed(2)}</span></div>
                                     <div className="flex justify-between"><span className="text-gray-600">Left to split</span><span className="font-semibold">${(familyResult - tryNum).toFixed(2)}</span></div>
                                     <div className="flex justify-between"><span className="text-gray-600">Each person's half</span><span className="font-semibold">${((familyResult - tryNum) / 2).toFixed(2)}</span></div>
                                     {payback
@@ -1764,10 +1973,7 @@ const transaction = {
                         )}
                         {activeTab === 'archive' && ledgerView === 'networth' && (
                             <div className="space-y-4">
-                                <div className="bg-white rounded-2xl shadow-lg p-6 text-center">
-                                    <div className="text-xs font-semibold text-gray-500">Family net worth</div>
-                                    <div className="text-4xl font-bold text-gray-800">${familyNetAll.toFixed(2)}</div>
-                                </div>
+                                
                                 
                                 <div className="bg-white rounded-2xl shadow-lg p-6 space-y-2">
                                     <div className="flex justify-between items-baseline">
@@ -1789,6 +1995,16 @@ const transaction = {
                                     const famDebt = accounts.filter(a => a.owner === uid && a.type === 'card').reduce((s, a) => s + (familyEffect[a.key] || 0), 0);
                                     const list = accounts.filter(a => a.owner === uid);
                                     if (uid === 'family' && list.length === 0) return null;
+                                    if (uid === 'family') {
+                                        return (
+                                            <div key={uid} className="bg-white rounded-2xl shadow-lg p-6">
+                                                <div className="flex justify-between items-baseline">
+                                                    <h3 className="text-lg font-bold text-gray-800">🌱 Savings</h3>
+                                                    <span className="text-xl font-bold text-gray-800">${w.cash.toFixed(2)}</span>
+                                                </div>
+                                            </div>
+                                        );
+                                    }
                                     return (
                                         <div key={uid} className="bg-white rounded-2xl shadow-lg p-6">
                                             <div className="flex justify-between items-baseline mb-3">
@@ -1808,9 +2024,21 @@ const transaction = {
                             </div>
                         )}
 
-                        {activeTab === 'archive' && ledgerView === 'archive' && (
+                        {activeTab === 'charts' && (
                             <>
-                                {history.length > 0 ? (
+                                <div className="bg-white rounded-2xl shadow-lg p-6 mt-6 mb-4">
+                                    <button
+                                        onClick={() => setShowArchive(v => !v)}
+                                        className="w-full flex justify-between items-center"
+                                    >
+                                        <div className="text-left">
+                                            <h3 className="text-lg font-bold text-gray-800">📦 Monthly Archive</h3>
+                                            <p className="text-xs text-gray-500 mt-0.5">Past months and their transactions</p>
+                                        </div>
+                                        <span className="text-gray-400 text-2xl leading-none ml-3">{showArchive ? '−' : '+'}</span>
+                                    </button>
+                                </div>
+                                {!showArchive ? null : history.length > 0 ? (
                                     <div className="bg-white rounded-2xl shadow-lg p-6">
                                         <h2 className="text-xl font-bold text-gray-800 mb-4">📦 Monthly Archive</h2>
                                         <div className="space-y-4">
@@ -2027,7 +2255,7 @@ const transaction = {
                                 <span>Family money this month</span>
                                 <span className={familyResult < 0 ? 'text-red-600' : 'text-green-600'}>${familyResult.toFixed(2)}</span>
                             </div>
-                            <label className="text-xs font-semibold text-gray-500 block">How much to Family Savings? (use − to take from savings)</label>
+                            <label className="text-xs font-semibold text-gray-500 block">How much to Savings? (use − to take from savings)</label>
                             <input type="number" inputMode="decimal" placeholder="0.00" value={savAmt} onChange={e => setSavAmt(e.target.value)}
                                 className="w-full px-3 py-2 border-2 border-gray-200 rounded-lg" />
                             <div className="flex justify-between text-gray-700"><span>Left to split between you</span><span className="font-semibold">${(familyResult - savNum).toFixed(2)}</span></div>
@@ -2070,7 +2298,7 @@ const transaction = {
                                         <span>{CATEGORY_ICON[categoryDetail.category] || '🔖'}</span>
                                         <span className="truncate">{categoryDetail.category}</span>
                                         <span className="text-xs font-normal text-gray-400 whitespace-nowrap">
-                                            ({categoryDetail.scope === 'month' ? 'This Month' : 'All Time'})
+                                            ({categoryDetail.scope === 'month' ? 'This Month' : categoryDetail.scope === 'hist' ? (categoryDetail.histLabel || 'Archive') : 'All Time'})
                                         </span>
                                     </h3>
                                     <button
@@ -2130,6 +2358,7 @@ const transaction = {
                             </div>
                             <div className="bg-white rounded-2xl shadow-lg p-6 space-y-3">
                                 <h3 className="text-lg font-bold text-gray-800">🏦 Accounts</h3>
+                                <p className="text-xs text-gray-500">Each amount is that account's net worth (family money not included). Tap an amount to change it.</p>
                                 <div className="rounded-xl p-4 bg-indigo-50 flex justify-between items-center">
                                     <div>
                                         <div className="text-xs font-semibold text-gray-500">Selected total</div>
@@ -2141,13 +2370,13 @@ const transaction = {
                                     <div key={a.key} className="flex items-center gap-2 p-2 bg-gray-50 rounded-lg text-sm">
                                         <input type="checkbox" checked={!!sel[a.key]} onChange={() => toggleSel(a)} title="Include in the selected total" className="w-4 h-4 flex-shrink-0" />
                                         <span className="flex-1 min-w-0 truncate font-semibold text-gray-800">{a.type === 'card' ? '💳' : a.type === 'paypal' ? '🅿️' : a.type === 'gift' ? '🎁' : a.type === 'pocket' ? '🎯' : a.type === 'savings' ? '🌱' : '🏦'} {a.name}{a.type === 'pocket' ? ' · inside ' + ((acc(a.parent) || {}).name || 'bank') : ''}{a.expiry ? <span className="text-xs font-normal text-gray-400"> · exp {a.expiry}</span> : null}</span>
-                                        {a.type !== 'card' && <button onClick={() => editBalance(a)} className="font-semibold text-indigo-600 underline">${balanceOf(a).toFixed(2)} ✏️</button>}{freeNote(a)}
+                                        {a.type !== 'card' && <button onClick={() => editBalance(a)} className="font-semibold text-indigo-600 underline">${netBal(a).toFixed(2)} ✏️</button>}{freeNote(a)}
                                         <button onClick={() => removeAccount(a)} className="text-red-500 font-semibold px-1">×</button>
                                     </div>
                                 ))}
                                 <div className="flex gap-2">
                                     <select value={accForm.type} onChange={e => setAccForm({ ...accForm, type: e.target.value })} className="px-2 py-2 border-2 border-gray-200 rounded-lg bg-white text-sm">
-                                        <option value="bank">Bank</option><option value="paypal">PayPal</option><option value="card">Credit card</option><option value="savings">Family savings</option><option value="gift">Gift card / coupon</option>
+                                        <option value="bank">Bank</option><option value="paypal">PayPal</option><option value="card">Credit card</option><option value="savings">Savings</option><option value="gift">Gift card / coupon</option>
                                     </select>
                                     <input type="text" placeholder="Nickname" value={accForm.name} onChange={e => setAccForm({ ...accForm, name: e.target.value })} className="flex-1 min-w-0 px-3 py-2 border-2 border-gray-200 rounded-lg" />
                                 </div>
@@ -2189,6 +2418,61 @@ const transaction = {
                                     <button key={a.key} onClick={() => markPaid(payTx, a.key)} className="w-full py-3 rounded-lg font-semibold text-indigo-700 bg-indigo-50">{a.name}</button>
                                 ))}
                                 <button onClick={() => markPaid(payTx, null)} className="w-full text-xs font-semibold text-gray-500 underline">Mark paid, no account</button>
+                            </div>
+                        </div>
+                    )}
+
+                    {editTx && (
+                        <div className="fixed inset-0 bg-black/50 flex items-end sm:items-center justify-center z-40 p-4" onClick={() => setEditTx(null)}>
+                            <div className="bg-white rounded-2xl shadow-xl max-w-sm w-full max-h-[85vh] overflow-y-auto p-6 space-y-3" onClick={e => e.stopPropagation()}>
+                                <h3 className="font-bold text-lg text-gray-800">✏️ Edit {editTx.type === 'add' ? 'income' : 'expense'}</h3>
+                                <div className="relative">
+                                    <span className="absolute left-4 top-1/2 -translate-y-1/2 text-lg font-semibold text-gray-400 pointer-events-none">$</span>
+                                    <input
+                                        type="number"
+                                        inputMode="decimal"
+                                        value={editTx.amount}
+                                        onChange={e => setEditTx({ ...editTx, amount: e.target.value })}
+                                        className="w-full pl-9 pr-4 py-3 border-2 border-gray-200 rounded-lg text-lg font-semibold"
+                                        step="0.01"
+                                        min="0"
+                                    />
+                                </div>
+                                {editTx.type === 'subtract' && (
+                                    <select value={editTx.category} onChange={e => setEditTx({ ...editTx, category: e.target.value })}
+                                        className="w-full px-3 py-2 border-2 border-gray-200 rounded-lg bg-white text-sm">
+                                        <option value="">Choose category…</option>
+                                        {allCategories.map(c => <option key={c.name} value={c.name}>{c.icon} {c.name}</option>)}
+                                    </select>
+                                )}
+                                <div className="flex gap-2">
+                                    <select value={editTx.payer} onChange={e => setEditTx({ ...editTx, payer: e.target.value, accountId: '' })}
+                                        className="flex-1 min-w-0 px-3 py-2 border-2 border-gray-200 rounded-lg bg-white text-sm">
+                                        {people.map(p => <option key={p.uid} value={p.uid}>{p.name}</option>)}
+                                    </select>
+                                    <select value={editTx.accountId} onChange={e => setEditTx({ ...editTx, accountId: e.target.value })}
+                                        className="flex-1 min-w-0 px-3 py-2 border-2 border-gray-200 rounded-lg bg-white text-sm">
+                                        <option value="">No account</option>
+                                        {editAccounts.map(a => <option key={a.key} value={a.key}>{accIcon(a)} {a.name}</option>)}
+                                    </select>
+                                </div>
+                                {editTx.type === 'subtract' && people.length > 1 && (
+                                    <label className="flex items-center gap-2 text-xs font-semibold text-gray-500">
+                                        <input type="checkbox" checked={editTx.personal} onChange={e => setEditTx({ ...editTx, personal: e.target.checked })} /> Personal (don't split 50-50)
+                                    </label>
+                                )}
+                                <input
+                                    type="text"
+                                    placeholder="Note"
+                                    value={editTx.description}
+                                    onChange={e => setEditTx({ ...editTx, description: e.target.value })}
+                                    className="w-full px-4 py-3 border-2 border-gray-200 rounded-lg"
+                                />
+                                <button onClick={saveEdit} className="w-full py-3 rounded-lg font-semibold text-white bg-indigo-600 hover:bg-indigo-700">Save changes</button>
+                                <div className="flex justify-between pt-1">
+                                    <button onClick={deleteFromEdit} className="text-xs font-semibold text-red-600 underline">Delete entry</button>
+                                    <button onClick={() => setEditTx(null)} className="text-xs font-semibold text-gray-500 underline">Cancel</button>
+                                </div>
                             </div>
                         </div>
                     )}
