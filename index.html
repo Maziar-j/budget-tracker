@@ -1322,7 +1322,25 @@ const transaction = {
                 }
                 try {
                     setSyncStatus('syncing');
-                    await db.ref(base + '/transactions/' + ed.key).update(upd);
+                    /* twocents-patch-v3 */
+                    const orig = transactions.find(t => t.key === ed.key) || {};
+                    const multi = {};
+                    Object.keys(upd).forEach(k => { multi['transactions/' + ed.key + '/' + k] = upd[k]; });
+                    // An entry older than the last amount you typed for an account is already "inside" that amount,
+                    // so changing the entry must also change the account's stored amount.
+                    const eff = (a, tx) => (a && a.type !== 'card' && tx.accountId === a.key)
+                        ? (tx.type === 'add' ? tx.amount : -tx.amount) : 0;
+                    const newTx = { type: ed.type, amount: value, accountId: ed.accountId || null };
+                    const adjust = {};
+                    [acc(orig.accountId), acc(ed.accountId)].forEach(a => {
+                        if (!a || adjust[a.key] !== undefined) return;
+                        if ((orig.timestamp || 0) > (a.asOf || 0)) return;   // newer entries are counted automatically
+                        adjust[a.key] = eff(a, newTx) - eff(a, orig);
+                    });
+                    Object.keys(adjust).forEach(k => {
+                        if (adjust[k]) multi['accounts/' + k + '/balance'] = (acc(k).balance || 0) + adjust[k];
+                    });
+                    await db.ref(base).update(multi);
                     setSyncStatus('synced');
                     setEditTx(null);
                 } catch (error) {
