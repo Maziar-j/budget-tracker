@@ -1034,7 +1034,9 @@ const transaction = {
                 return { uid: p.uid, name: p.name, paid, inc, pos: inc - paid, main: acc(p.mainAcc) };
             });
             const familyResult = pool.reduce((s, q) => s + q.pos, 0);
-            const trueUpOf = q => familyResult / 2 - q.pos;   // + = they get reimbursed, - = they pay
+            const countedSent = uid => settlements.filter(s => s.counts && s.from === uid).reduce((t, s) => t + s.amount, 0);
+            const countedRecv = uid => settlements.filter(s => s.counts && s.to === uid).reduce((t, s) => t + s.amount, 0);
+            const trueUpOf = q => familyResult / 2 - q.pos + countedSent(q.uid) - countedRecv(q.uid);   // + = they get reimbursed, - = they pay
             const tryNum = parseFloat(tryAmt) || 0;
             // who sends whom at month end (independent of the savings amount)
             const payback = (() => {
@@ -1140,6 +1142,29 @@ const transaction = {
                 await db.ref(base + '/settlements').push({ from: F.owner, to: T ? T.owner : null, amount: n,
                     fromAcc: F.key, toAcc: T ? T.key : null, timestamp: Date.now() });
                 setXfer({ from: '', to: '', amount: '' });
+            };
+
+            const [mx, setMx] = useState({ from: '', to: '', amount: '' });
+            const doMonthTransfer = async () => {
+                const F = acc(mx.from), T = acc(mx.to), n = parseFloat(mx.amount);
+                if (!F || !T || !(n > 0) || T.key === F.key) return alert('Pick the account to send from, a different destination, and an amount.');
+                if (F.owner === 'family' || T.owner === 'family' || F.owner === T.owner) {
+                    return alert('A transfer that counts for the month must go between two different people\'s accounts.');
+                }
+                try {
+                    await db.ref(base + '/settlements').push({
+                        from: F.owner, to: T.owner, amount: n,
+                        fromAcc: F.key, toAcc: T.key, counts: true,
+                        date: new Date().toLocaleString(), timestamp: Date.now()
+                    });
+                    setMx({ from: '', to: '', amount: '' });
+                } catch (error) {
+                    alert('Failed to send: ' + (error.message || error));
+                }
+            };
+            const removeMonthTransfer = async (s) => {
+                if (!window.confirm('Remove this transfer? Balances and the month-end settling will update.')) return;
+                await db.ref(base + '/settlements/' + s.key).remove();
             };
 
             const saveCategories = async (list) => {
@@ -1959,6 +1984,37 @@ const transaction = {
                                     );
                                 })}
                                 {pool.some(q => !q.main) && <p className="text-xs text-orange-700">Set your main bank account in the Me tab so month-end can settle.</p>}
+                        <div className="bg-white rounded-2xl shadow-lg p-6 space-y-3">
+                            <h3 className="text-lg font-bold text-gray-800">💸 Send money (counts for this month)</h3>
+                            <p className="text-xs text-gray-500">Use this when one of you sends money to the other during the month. It moves the balances and is taken into account when the month is settled.</p>
+                            <select value={mx.from} onChange={e => setMx({ ...mx, from: e.target.value })} className="w-full px-3 py-2 border-2 border-gray-200 rounded-lg bg-white text-sm">
+                                <option value="">From…</option>
+                                {accounts.filter(a => a.type !== 'card' && a.type !== 'savings' && a.owner !== 'family').map(a => <option key={a.key} value={a.key}>{nameOf(a.owner)} · {a.name}</option>)}
+                            </select>
+                            <select value={mx.to} onChange={e => setMx({ ...mx, to: e.target.value })} className="w-full px-3 py-2 border-2 border-gray-200 rounded-lg bg-white text-sm">
+                                <option value="">To…</option>
+                                {accounts.filter(a => a.type !== 'card' && a.type !== 'savings' && a.owner !== 'family' && a.key !== mx.from).map(a => <option key={a.key} value={a.key}>{nameOf(a.owner)} · {a.name}</option>)}
+                            </select>
+                            <input type="number" inputMode="decimal" placeholder="Amount" value={mx.amount} onChange={e => setMx({ ...mx, amount: e.target.value })} className="w-full px-3 py-2 border-2 border-gray-200 rounded-lg" />
+                            <button onClick={doMonthTransfer} className="w-full py-3 rounded-lg font-semibold text-white bg-indigo-600 hover:bg-indigo-700">Send money</button>
+                            {settlements.filter(s => s.counts).length > 0 && (
+                                <div className="pt-2 space-y-1">
+                                    <div className="text-xs font-semibold text-gray-500">Sent this month</div>
+                                    {settlements.filter(s => s.counts).map(s => (
+                                        <div key={s.key} className="flex justify-between items-center text-sm p-2 bg-gray-50 rounded-lg">
+                                            <div className="min-w-0">
+                                                <div className="font-semibold text-gray-800 truncate">{nameOf(s.from)} → {nameOf(s.to)}</div>
+                                                <div className="text-xs text-gray-500 truncate">{(acc(s.fromAcc) || {}).name || '?'} → {(acc(s.toAcc) || {}).name || '?'}{s.date ? ' · ' + s.date : ''}</div>
+                                            </div>
+                                            <div className="flex items-center gap-2 flex-shrink-0">
+                                                <span className="font-semibold">${s.amount.toFixed(2)}</span>
+                                                <button onClick={() => removeMonthTransfer(s)} className="text-red-500 font-semibold px-1">×</button>
+                                            </div>
+                                        </div>
+                                    ))}
+                                </div>
+                            )}
+                        </div>
                         {pool.length === 2 && (
                             <div className="bg-white rounded-2xl shadow-lg p-6 space-y-3">
                                 <h3 className="text-lg font-bold text-gray-800">🧪 Try a savings amount</h3>
