@@ -1068,6 +1068,14 @@ const transaction = {
                         } else add(a.key, -t.amount);
                     }
                 });
+                // Money sent between you during the month stays out of Net Worth until month end
+                settlements.filter(s => s.counts).forEach(s => {
+                    [[acc(s.fromAcc), -s.amount], [acc(s.toAcc), s.amount]].forEach(([a, v]) => {
+                        if (!a) return;
+                        add(a.key, v);
+                        if (a.type === 'pocket' && a.parent) add(a.parent, v); // a pot is inside its bank
+                    });
+                });
                 return m;
             })();
             // Net worth of one account = balance minus the family money sitting inside it (same as the Net Worth tab)
@@ -1164,7 +1172,20 @@ const transaction = {
             };
             const removeMonthTransfer = async (s) => {
                 if (!window.confirm('Remove this transfer? Balances and the month-end settling will update.')) return;
-                await db.ref(base + '/settlements/' + s.key).remove();
+                const change = {};
+                [[acc(s.fromAcc), s.amount], [acc(s.toAcc), -s.amount]].forEach(([a, v]) => {
+                    if (!a) return;
+                    [a, a.type === 'pocket' ? acc(a.parent) : null].forEach(x => {
+                        if (x && s.timestamp <= (x.asOf || 0)) change[x.key] = (change[x.key] || 0) + v;
+                    });
+                });
+                const multi = { ['settlements/' + s.key]: null };
+                Object.keys(change).forEach(k => { multi['accounts/' + k + '/balance'] = (acc(k).balance || 0) + change[k]; });
+                try {
+                    await db.ref(base).update(multi);
+                } catch (error) {
+                    alert('Failed to remove: ' + (error.message || error));
+                }
             };
 
             const saveCategories = async (list) => {
