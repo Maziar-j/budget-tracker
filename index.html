@@ -276,6 +276,111 @@
         function shiftMonthKey(key, n) { const d = monthKeyToDate(key); return monthKeyOf(new Date(d.getFullYear(), d.getMonth() + n, 1)); }
         function labelToMonthKey(label) { const d = new Date((label || '').replace(' ', ' 1, ')); return isNaN(d) ? null : monthKeyOf(d); }
 
+        // How much records dated after t0 change one account's balance
+        function movement(a, t0, txs, setts, accounts) {
+            let b = 0;
+            const acc = id => accounts.find(x => x.key === id);
+            const par = x => x.type === 'pocket' ? x.parent : x.key;
+            const inA = x => !!x && (x.key === a.key || (a.type !== 'pocket' && x.type === 'pocket' && x.parent === a.key));
+            txs.forEach(t => {
+                if (a.type !== 'card' && t.accountId === a.key && t.timestamp > t0) b += t.type === 'add' ? t.amount : -t.amount;
+                if (t.paidFrom === a.key && t.paidAt > t0) b -= t.amount;
+            });
+            setts.forEach(s => {
+                if (!(s.timestamp > t0)) return;
+                const F = acc(s.fromAcc), T = acc(s.toAcc);
+                if (a.type === 'pocket') { if (s.fromAcc === a.key) b -= s.amount; if (s.toAcc === a.key) b += s.amount; }
+                else if (!(F && T && par(F) === par(T))) { if (inA(F)) b -= s.amount; if (inA(T)) b += s.amount; }
+            });
+            return b;
+        }
+
+        // What closing a month added to each account. Older archives didn't store it, so it is worked out.
+        function closingAdj(h, people, accounts) {
+            if (h.adj) return h.adj;
+            const adj = {}, ups = h.trueUps || {}, sav = h.savingsMoved || 0;
+            if (Object.keys(ups).length !== 2) return adj;
+            Object.keys(ups).forEach(uid => {
+                const main = (people.find(p => p.uid === uid) || {}).mainAcc;
+                if (main) adj[main] = (adj[main] || 0) - sav / 2 + ups[uid];
+            });
+            const savAcc = accounts.find(a => a.type === 'savings');
+            if (sav && savAcc) adj[savAcc.key] = (adj[savAcc.key] || 0) + sav;
+            return adj;
+        }
+
+        // ---- Me tab: money in and out of each account over a chosen period ----
+        function AccountActivity({ mine, accounts, people, transactions, settlements, history }) {
+            const pad = n => String(n).padStart(2, '0');
+            const day = d => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+            const now = new Date();
+            const [from, setFrom] = useState(day(new Date(now.getFullYear(), now.getMonth(), 1)));
+            const [to, setTo] = useState(day(now));
+            const start = new Date(from + 'T00:00:00').getTime(), end = new Date(to + 'T23:59:59.999').getTime();
+            const inRange = ts => ts >= start && ts <= end;
+            const txs = [...transactions, ...history.flatMap(h => h.transactions || [])];
+            const setts = [...settlements, ...history.flatMap(h => h.settlements || [])];
+            const name = id => (accounts.find(a => a.key === id) || {}).name || 'another account';
+
+            const linesFor = a => {
+                const out = [];
+                const push = (ts, label, v) => { if (v && inRange(ts)) out.push({ ts, label, v }); };
+                txs.forEach(t => {
+                    const label = t.description || t.category;
+                    if (t.accountId === a.key) push(t.timestamp, label, t.type === 'add' ? t.amount : -t.amount);
+                    if (a.type === 'card' && t.accountId === a.key && t.paid && t.paidAt) push(t.paidAt, 'Bill paid: ' + label, t.amount);
+                    if (t.paidFrom === a.key) push(t.paidAt, 'Card bill: ' + label, -t.amount);
+                });
+                setts.forEach(s => {
+                    const v = movement(a, 0, [], [s], accounts);
+                    push(s.timestamp, v < 0 ? 'Sent to ' + name(s.toAcc) : 'Received from ' + name(s.fromAcc), v);
+                });
+                history.forEach(h => push(h.timestamp, 'Month-end settling, ' + h.month, closingAdj(h, people, accounts)[a.key]));
+                return out.sort((x, y) => y.ts - x.ts);
+            };
+            const signed = v => (v < 0 ? '-$' : '+$') + Math.abs(v).toFixed(2);
+            const color = v => v < 0 ? 'text-red-600' : 'text-green-600';
+
+            return (
+                <div className="bg-white rounded-2xl shadow-lg p-6 space-y-3">
+                    <h3 className="text-lg font-bold text-gray-800">📑 Account activity</h3>
+                    <div className="flex gap-2">
+                        {[['From', from, setFrom], ['To', to, setTo]].map(([l, v, set]) => (
+                            <label key={l} className="flex-1 min-w-0 text-xs font-semibold text-gray-500">{l}
+                                <input type="date" value={v} onChange={e => e.target.value && set(e.target.value)}
+                                    className="w-full px-2 py-2 border-2 border-gray-200 rounded-lg bg-white text-sm" />
+                            </label>
+                        ))}
+                    </div>
+                    {mine.map(a => {
+                        const lines = linesFor(a);
+                        const plus = lines.reduce((s, l) => s + Math.max(l.v, 0), 0);
+                        const minus = lines.reduce((s, l) => s + Math.min(l.v, 0), 0);
+                        return (
+                            <details key={a.key} className="p-3 bg-gray-50 rounded-lg text-sm">
+                                <summary className="cursor-pointer">
+                                    <span className="font-semibold text-gray-800">{a.name}</span>
+                                    <span className="block text-xs">
+                                        <span className="text-green-600">In {signed(plus)}</span>{' | '}
+                                        <span className="text-red-600">Out {signed(minus)}</span>{' | '}
+                                        <b>Net {signed(plus + minus)}</b>
+                                    </span>
+                                </summary>
+                                {lines.length === 0 && <p className="text-xs text-gray-500 mt-2">Nothing in this period.</p>}
+                                {lines.map((l, i) => (
+                                    <div key={i} className="flex justify-between gap-3 py-1 border-b border-gray-100">
+                                        <span className="min-w-0 truncate">{l.label}<span className="block text-xs text-gray-400">{new Date(l.ts).toLocaleDateString()}</span></span>
+                                        <span className={'font-semibold ' + color(l.v)}>{signed(l.v)}</span>
+                                    </div>
+                                ))}
+                            </details>
+                        );
+                    })}
+                    <p className="text-xs text-gray-500">Amounts you typed in by hand aren't listed. Months archived before this update don't include transfers.</p>
+                </div>
+            );
+        }
+
         // ---- Pie chart (raw Chart.js, no wrapper lib) ----
         function PieChart({ title, dataMap, emptyLabel, onSliceClick }) {
             const canvasRef = useRef(null);
@@ -929,6 +1034,7 @@ const transaction = {
                     totalExpenses,
                     familyResult, savingsMoved: savNum, trueUps,
                     transactions: transactions,
+                    settlements, adj,
                     resetDate: new Date().toLocaleString(),
                     timestamp: Date.now(),
                 };
@@ -951,6 +1057,55 @@ const transaction = {
                 } catch (error) {
                     handleDbError('archiving month')(error);
                     alert('Failed to start new month — nothing was cleared. Error: ' + (error.message || error));
+                }
+            };
+
+            // ---- Undo the most recent archive ----
+            const undoArchive = async () => {
+                if (!requireDb()) return;
+                const h = history[0];
+                if (!h) return;
+                if (h.savingsMoved && !h.adj && !savAcc) { alert('The Savings account used for this month is missing, so it cannot be undone safely.'); return; }
+                if (!window.confirm('Reopen ' + h.month + '? Its entries come back, the month-end settling is reversed, and anything added since will be counted in ' + h.month + '. If you typed in an account amount after archiving, check it afterwards.')) return;
+
+                const txs = h.transactions || [];
+                let setts = h.settlements || [];
+                const adj = closingAdj(h, people, accounts);
+                // Older archives didn't keep "Send money" transfers, so rebuild the net amount from the month-end figures
+                const ups = h.trueUps || {}, ids = Object.keys(ups);
+                if (!h.adj && ids.length === 2) {
+                    const u = ids[0], v = ids[1];
+                    const pos = txs.reduce((s, t) => t.payer !== u ? s : t.type === 'add' ? s + t.amount : t.split !== 'personal' ? s - t.amount : s, 0);
+                    const sent = Math.round((ups[u] - (h.familyResult || 0) / 2 + pos) * 100) / 100;
+                    if (sent) {
+                        const f = sent > 0 ? u : v, to = sent > 0 ? v : u;
+                        const main = id => (people.find(p => p.uid === id) || {}).mainAcc || null;
+                        setts = [{ key: db.ref(base + '/settlements').push().key, from: f, to, amount: Math.abs(sent),
+                            fromAcc: main(f), toAcc: main(to), counts: true, date: 'Restored', timestamp: h.timestamp - 1000 }];
+                    }
+                }
+
+                const change = { ['history/' + h.key]: null, currentMonth: h.monthKey || labelToMonthKey(h.month) };
+                txs.forEach(t => { const { key, ...rest } = t; change['transactions/' + (key || db.ref(base + '/transactions').push().key)] = rest; });
+                setts.forEach(x => { const { key, ...rest } = x; change['settlements/' + key] = rest; });
+                const times = [...txs.map(t => t.timestamp), ...txs.map(t => t.paidAt), ...setts.map(x => x.timestamp)].filter(Boolean);
+                const t0 = times.length ? Math.min(...times) - 1 : null;
+                accounts.forEach(a => {
+                    let bal = (a.balance || 0) - (adj[a.key] || 0);
+                    // Untouched since archiving: also move the account's date back, so edits and deletes update it
+                    if (t0 && Math.abs((a.asOf || 0) - h.timestamp) < 10000) {
+                        bal -= movement(a, t0, txs, setts, accounts);
+                        change['accounts/' + a.key + '/asOf'] = t0;
+                    }
+                    change['accounts/' + a.key + '/balance'] = bal;
+                });
+                try {
+                    setSyncStatus('syncing');
+                    await db.ref(base).update(change);
+                    setSyncStatus('synced');
+                } catch (error) {
+                    handleDbError('undoing archive')(error);
+                    alert('Could not undo, nothing was changed. Error: ' + (error.message || error));
                 }
             };
 
@@ -982,23 +1137,7 @@ const transaction = {
             const isCash = a => !!a && a.type !== 'card';
 
             // Balance = last entered amount + only what happened after that date
-            const balanceOf = a => {
-                const t0 = a.asOf || 0; let b = a.balance || 0;
-                transactions.forEach(t => {
-                    if (a.type !== 'card' && t.accountId === a.key && t.timestamp > t0) b += t.type === 'add' ? t.amount : -t.amount;
-                    if (t.paidFrom === a.key && t.paidAt > t0) b -= t.amount;   // card bill paid from this account
-                });
-                const par = x => x.type === 'pocket' ? x.parent : x.key;
-                const inA = x => !!x && (x.key === a.key || (a.type !== 'pocket' && x.type === 'pocket' && x.parent === a.key));
-                settlements.forEach(s => {
-                    if (!(s.timestamp > t0)) return;
-                    const F = acc(s.fromAcc), T = acc(s.toAcc);
-                    const internal = F && T && par(F) === par(T);   // bank <-> its own pot: bank total unchanged
-                    if (a.type === 'pocket') { if (s.fromAcc === a.key) b -= s.amount; if (s.toAcc === a.key) b += s.amount; }
-                    else if (!internal) { if (inA(F)) b -= s.amount; if (inA(T)) b += s.amount; }
-                });
-                return b;
-            };
+            const balanceOf = a => (a.balance || 0) + movement(a, a.asOf || 0, transactions, settlements, accounts);
             const cardDebtOf = a => transactions
                 .filter(t => t.type === 'subtract' && !t.paid && t.accountId === a.key)
                 .reduce((s, t) => s + t.amount, 0);
@@ -1729,6 +1868,11 @@ const transaction = {
                                         Start New Month
                                     </button>
                                 </div>
+                                {history.length > 0 && (
+                                    <button onClick={undoArchive} className="w-full -mt-3 mb-6 text-xs font-semibold text-gray-500 underline">
+                                        ↩ Undo archive of {history[0].month}
+                                    </button>
+                                )}
 
                                 {/* Current Month Transactions */}
                                 {transactions.length > 0 && (
@@ -2488,6 +2632,8 @@ const transaction = {
             )}
             <button onClick={addAccount} className="w-full py-3 rounded-lg font-semibold text-white bg-indigo-600 hover:bg-indigo-700">+ Add account</button>
                             </div>
+                            <AccountActivity mine={accounts.filter(a => a.owner === user.uid || a.owner === 'family')}
+                                accounts={accounts} people={people} transactions={transactions} settlements={settlements} history={history} />
                             <div className="bg-white rounded-2xl shadow-lg p-6 space-y-3">
                                 <h3 className="text-lg font-bold text-gray-800">↔️ Move money</h3>
                                 <select value={xfer.from} onChange={e => setXfer({ ...xfer, from: e.target.value })} className="w-full px-3 py-2 border-2 border-gray-200 rounded-lg bg-white text-sm">
