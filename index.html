@@ -309,82 +309,11 @@
             return adj;
         }
 
-        // ---- Me tab: money in and out of each account over a chosen period ----
-        function AccountActivity({ mine, accounts, people, transactions, settlements, history }) {
-            const pad = n => String(n).padStart(2, '0');
-            const day = d => d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
-            const now = new Date();
-            const [from, setFrom] = useState(day(new Date(now.getFullYear(), now.getMonth(), 1)));
-            const [to, setTo] = useState(day(now));
-            const start = new Date(from + 'T00:00:00').getTime(), end = new Date(to + 'T23:59:59.999').getTime();
-            const inRange = ts => ts >= start && ts <= end;
-            const txs = [...transactions, ...history.flatMap(h => h.transactions || [])];
-            const setts = [...settlements, ...history.flatMap(h => h.settlements || [])];
-            const name = id => (accounts.find(a => a.key === id) || {}).name || 'another account';
-
-            const linesFor = a => {
-                const out = [];
-                const push = (ts, label, v) => { if (v && inRange(ts)) out.push({ ts, label, v }); };
-                txs.forEach(t => {
-                    const label = t.description || t.category;
-                    if (t.accountId === a.key) push(t.timestamp, label, t.type === 'add' ? t.amount : -t.amount);
-                    if (a.type === 'card' && t.accountId === a.key && t.paid && t.paidAt) push(t.paidAt, 'Bill paid: ' + label, t.amount);
-                    if (t.paidFrom === a.key) push(t.paidAt, 'Card bill: ' + label, -t.amount);
-                });
-                setts.forEach(s => {
-                    const v = movement(a, 0, [], [s], accounts);
-                    push(s.timestamp, v < 0 ? 'Sent to ' + name(s.toAcc) : 'Received from ' + name(s.fromAcc), v);
-                });
-                history.forEach(h => push(h.timestamp, 'Month-end settling, ' + h.month, closingAdj(h, people, accounts)[a.key]));
-                return out.sort((x, y) => y.ts - x.ts);
-            };
-            const signed = v => (v < 0 ? '-$' : '+$') + Math.abs(v).toFixed(2);
-            const color = v => v < 0 ? 'text-red-600' : 'text-green-600';
-
-            return (
-                <div className="bg-white rounded-2xl shadow-lg p-6 space-y-3">
-                    <h3 className="text-lg font-bold text-gray-800">📑 Account activity</h3>
-                    <div className="flex gap-2">
-                        {[['From', from, setFrom], ['To', to, setTo]].map(([l, v, set]) => (
-                            <label key={l} className="flex-1 min-w-0 text-xs font-semibold text-gray-500">{l}
-                                <input type="date" value={v} onChange={e => e.target.value && set(e.target.value)}
-                                    className="w-full px-2 py-2 border-2 border-gray-200 rounded-lg bg-white text-sm" />
-                            </label>
-                        ))}
-                    </div>
-                    {mine.map(a => {
-                        const lines = linesFor(a);
-                        const plus = lines.reduce((s, l) => s + Math.max(l.v, 0), 0);
-                        const minus = lines.reduce((s, l) => s + Math.min(l.v, 0), 0);
-                        return (
-                            <details key={a.key} className="p-3 bg-gray-50 rounded-lg text-sm">
-                                <summary className="cursor-pointer">
-                                    <span className="font-semibold text-gray-800">{a.name}</span>
-                                    <span className="block text-xs">
-                                        <span className="text-green-600">In {signed(plus)}</span>{' | '}
-                                        <span className="text-red-600">Out {signed(minus)}</span>{' | '}
-                                        <b>Net {signed(plus + minus)}</b>
-                                    </span>
-                                </summary>
-                                {lines.length === 0 && <p className="text-xs text-gray-500 mt-2">Nothing in this period.</p>}
-                                {lines.map((l, i) => (
-                                    <div key={i} className="flex justify-between gap-3 py-1 border-b border-gray-100">
-                                        <span className="min-w-0 truncate">{l.label}<span className="block text-xs text-gray-400">{new Date(l.ts).toLocaleDateString()}</span></span>
-                                        <span className={'font-semibold ' + color(l.v)}>{signed(l.v)}</span>
-                                    </div>
-                                ))}
-                            </details>
-                        );
-                    })}
-                    <p className="text-xs text-gray-500">Amounts you typed in by hand aren't listed. Months archived before this update don't include transfers.</p>
-                </div>
-            );
-        }
-
         // ---- Why one person's net worth changed ----
-        function NetChanges({ uid, accounts, transactions, settlements, history, log }) {
+        function NetChanges({ title, month, uid, accounts, transactions, settlements, history, log }) {
             const acc = id => accounts.find(a => a.key === id) || {};
             const rows = [];
+            const [picked, setPicked] = useState(month);
             const add = (ts, label, v) => { if (Math.abs(v) > 0.005) rows.push({ ts, label, v }); };
             [...transactions, ...history.flatMap(h => h.transactions || [])].forEach(t => {
                 if (t.type !== 'subtract' || t.split !== 'personal' || (acc(t.accountId).owner || t.payer) !== uid) return;
@@ -402,14 +331,22 @@
                 if (!(h.trueUps || {}).hasOwnProperty(uid) || Object.keys(h.trueUps).length !== 2) return;
                 const known = h.share !== undefined;
                 add(h.timestamp, h.month + ' month end' + (known ? '' : ' (estimated)'), known ? h.share : ((h.familyResult || 0) - (h.savingsMoved || 0)) / 2);
+                const last = rows[rows.length - 1];
+                if (last && last.ts === h.timestamp) last.month = h.monthKey || labelToMonthKey(h.month);
             });
             log.filter(l => l.uid === uid).forEach(l => add(l.timestamp, l.label, l.delta));
-            rows.sort((a, b) => b.ts - a.ts);
+            const shown = rows.filter(r => !picked || (r.month || monthKeyOf(new Date(r.ts))) === picked).sort((a, b) => b.ts - a.ts);
+            const total = shown.reduce((sum, r) => sum + r.v, 0);
+            const money = v => (v < 0 ? '-$' : '+$') + Math.abs(v).toFixed(2);
             return (
                 <details className="mt-3 text-sm">
-                    <summary className="cursor-pointer font-semibold text-indigo-600">Net worth changes</summary>
-                    {rows.length === 0 && <p className="text-xs text-gray-500 mt-2">No changes recorded yet.</p>}
-                    {rows.map((r, i) => (
+                    <summary className="cursor-pointer font-semibold text-indigo-600">{title ? title + ': ' + money(total) : 'Net worth changes'}</summary>
+                    <label className="block mt-2 text-xs text-gray-500">Month (clear it to see everything)
+                        <input type="month" value={picked} onChange={e => setPicked(e.target.value)} className="w-full px-2 py-2 border-2 border-gray-200 rounded-lg" />
+                    </label>
+                    <p className="mt-2 font-bold">Total change: {money(total)}</p>
+                    {shown.length === 0 && <p className="text-xs text-gray-500 mt-2">No changes in this period.</p>}
+                    {shown.map((r, i) => (
                         <div key={i} className="flex justify-between gap-3 py-1 border-b border-gray-100">
                             <span className="min-w-0">{r.label}<span className="block text-xs text-gray-400">{new Date(r.ts).toLocaleDateString()}</span></span>
                             <span className={'font-semibold ' + (r.v < 0 ? 'text-red-600' : 'text-green-600')}>{r.v < 0 ? '-$' : '+$'}{Math.abs(r.v).toFixed(2)}</span>
@@ -1730,7 +1667,7 @@ const transaction = {
                                 TwoCents
                             </h1>
                             <div className="flex justify-between items-center">
-                                <p className="text-sm text-gray-500">Zero Guesswork! v3</p>
+                                <p className="text-sm text-gray-500">Zero Guesswork! v3.1</p>
                                 <p className={`text-sm font-semibold ${getSyncStatusColor()}`}>
                                     {getSyncStatusText()}
                                 </p>
@@ -2320,7 +2257,7 @@ const transaction = {
                             </div>
                         )}
 
-                        {activeTab === 'archive' && ledgerView === 'family' && (
+                        {activeTab === 'charts' && (
                             <>
                                 <div className="bg-white rounded-2xl shadow-lg p-6 mt-6 mb-4">
                                     <button
@@ -2689,8 +2626,10 @@ const transaction = {
             )}
             <button onClick={addAccount} className="w-full py-3 rounded-lg font-semibold text-white bg-indigo-600 hover:bg-indigo-700">+ Add account</button>
                             </div>
-                            <AccountActivity mine={accounts.filter(a => a.owner === user.uid || a.owner === 'family')}
-                                accounts={accounts} people={people} transactions={transactions} settlements={settlements} history={history} />
+                            <div className="bg-white rounded-2xl shadow-lg p-6">
+                                <h3 className="text-lg font-bold text-gray-800">📑 Net worth changes</h3>
+                                {people.map(p => <NetChanges key={p.uid} title={p.name} month={trackedMonthKey} uid={p.uid} accounts={accounts} transactions={transactions} settlements={settlements} history={history} log={netLog} />)}
+                            </div>
                             <div className="bg-white rounded-2xl shadow-lg p-6 space-y-3">
                                 <h3 className="text-lg font-bold text-gray-800">↔️ Personal transfer</h3>
                                 <select value={xfer.from} onChange={e => setXfer({ ...xfer, from: e.target.value })} className="w-full px-3 py-2 border-2 border-gray-200 rounded-lg bg-white text-sm">
