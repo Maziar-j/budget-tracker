@@ -541,6 +541,65 @@
         }
 
         // ---- Login screen (Google) ----
+        // ---- Line chart of family savings at the end of each month ----
+        function SavingsChart({ points }) {
+            const canvasRef = useRef(null);
+            const chartRef = useRef(null);
+            const money = v => (v < 0 ? '-$' : '$') + Math.abs(v).toFixed(2);
+
+            useEffect(() => {
+                if (!canvasRef.current) return;
+                chartRef.current = new Chart(canvasRef.current, {
+                    type: 'line',
+                    data: {
+                        labels: points.map(p => monthKeyToDate(p.key).toLocaleDateString('en-US', { month: 'short' }) + " '" + p.key.slice(2, 4)),
+                        datasets: [{
+                            label: 'Family savings',
+                            data: points.map(p => p.balance),
+                            borderColor: '#059669',
+                            backgroundColor: 'rgba(5, 150, 105, 0.12)',
+                            fill: true,
+                            borderWidth: 2,
+                            pointRadius: 5,
+                            pointHoverRadius: 7,
+                            pointBackgroundColor: '#059669',
+                            pointStyle: ctx => (ctx.dataIndex === points.length - 1 ? 'rectRot' : 'circle'),
+                        }]
+                    },
+                    options: {
+                        responsive: true,
+                        maintainAspectRatio: false,
+                        plugins: {
+                            legend: { display: false },
+                            tooltip: {
+                                callbacks: {
+                                    title: items => {
+                                        const i = items[0].dataIndex;
+                                        return monthKeyToLabel(points[i].key) + (i === points.length - 1 ? ' (in progress)' : '');
+                                    },
+                                    label: ctx => ' Savings: ' + money(ctx.raw),
+                                    afterLabel: ctx => {
+                                        const c = points[ctx.dataIndex].change;
+                                        return (c >= 0 ? '+' : '') + money(c) + ' this month';
+                                    }
+                                }
+                            }
+                        },
+                        scales: {
+                            y: { beginAtZero: true, ticks: { callback: v => '$' + v } }
+                        }
+                    }
+                });
+                return () => chartRef.current.destroy();
+            }, [JSON.stringify(points)]);
+
+            return (
+                <div style={{ height: '300px' }}>
+                    <canvas ref={canvasRef}></canvas>
+                </div>
+            );
+        }
+
         function LoginScreen() {
             const [error, setError] = useState('');
             const [busy, setBusy] = useState(false);
@@ -1161,6 +1220,30 @@ const transaction = {
                 return out;
             })();
 
+            // ---- Family savings at the end of each month ----
+            // Starts from today's savings total and steps back through what each month added or took out
+            const savingsTrend = (() => {
+                const keys = accounts.filter(a => a.owner === 'family' && isCash(a) && a.type !== 'pocket').map(a => a.key);
+                if (!keys.length) return [];
+                const isSav = id => keys.includes(id);
+                const flow = (txs, setts) =>
+                    (txs || []).reduce((s, t) => s
+                        + (isSav(t.accountId) ? (t.type === 'add' ? t.amount : -t.amount) : 0)
+                        - (isSav(t.paidFrom) ? t.amount : 0), 0)
+                    + Object.values(setts || {}).reduce((s, x) => s
+                        + (isSav(x.toAcc) ? x.amount : 0) - (isSav(x.fromAcc) ? x.amount : 0), 0);
+                const changes = {};
+                const addChange = (key, n) => { if (key) changes[key] = (changes[key] || 0) + n; };
+                history.forEach(h => addChange(h.monthKey || labelToMonthKey(h.month), (h.savingsMoved || 0) + flow(h.transactions, h.settlements)));
+                addChange(trackedMonthKey, flow(transactions, settlements));
+                let balance = netWorthOf('family').cash;
+                return Object.keys(changes).sort().reverse().map(key => {
+                    const point = { key, balance: Math.round(balance * 100) / 100, change: Math.round(changes[key] * 100) / 100 };
+                    balance -= changes[key];
+                    return point;
+                }).reverse();
+            })();
+
             // ---- Family money: income and split expenses pooled, whoever received or paid ----
             const pool = people.map(p => {
                 const paid = transactions.filter(t => t.type === 'subtract' && t.split !== 'personal' && t.payer === p.uid).reduce((s, t) => s + t.amount, 0);
@@ -1678,7 +1761,7 @@ const transaction = {
                                 TwoCents
                             </h1>
                             <div className="flex justify-between items-center">
-                                <p className="text-sm text-gray-500">Zero Guesswork! v3.2</p>
+                                <p className="text-sm text-gray-500">Version 3.3</p>
                                 <p className={`text-sm font-semibold ${getSyncStatusColor()}`}>
                                     {getSyncStatusText()}
                                 </p>
@@ -2141,6 +2224,14 @@ const transaction = {
                                             ↺ Reset All-Time Chart
                                         </button>
                                     </div>
+                                </div>
+
+                                <div className="bg-white rounded-2xl shadow-lg p-6">
+                                    <h3 className="text-lg font-bold text-gray-800">🌱 Family Savings Over Time</h3>
+                                    <p className="text-xs text-gray-500 mt-0.5 mb-4">Savings at the end of each month. Tap a point to see that month's change.</p>
+                                    {savingsTrend.length
+                                        ? <SavingsChart points={savingsTrend} />
+                                        : <p className="text-gray-400 text-sm text-center py-8">Add a Savings account in the Me tab to see this chart.</p>}
                                 </div>
 
                                 {/* Category trend across months — collapsed by default to avoid clutter */}
