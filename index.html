@@ -1753,6 +1753,54 @@ const transaction = {
                 }
             };
 
+            // ---- Export this month and the archive as a CSV file ----
+            const exportCSV = async () => {
+                const day = ts => ts ? new Date(ts - new Date(ts).getTimezoneOffset() * 60000).toISOString().slice(0, 10) : '';
+                // Quote every text cell, and stop spreadsheets from running text as a formula
+                const cell = v => {
+                    if (typeof v === 'number') return v.toFixed(2);
+                    let t = String(v == null ? '' : v);
+                    if (/^[=+\-@\t\r]/.test(t)) t = "'" + t;
+                    return '"' + t.replace(/"/g, '""') + '"';
+                };
+                const accName = id => (acc(id) || {}).name || '';
+                const months = [
+                    { month: monthKeyToLabel(trackedMonthKey), transactions, settlements },
+                    ...history,
+                ];
+                const rows = [];
+                months.forEach(m => {
+                    Object.values(m.transactions || {}).forEach(t => rows.push([
+                        t.timestamp, m.month, t.type === 'add' ? 'Income' : 'Expense', Number(t.amount) || 0,
+                        t.category, t.description, t.payer ? nameOf(t.payer) : '', accName(t.accountId), '',
+                        t.type === 'add' ? '' : t.split === 'personal' ? 'Personal for ' + nameOf(t.forUid || t.payer) : 'Shared',
+                        t.type === 'add' ? '' : t.paid ? 'Yes' : 'No',
+                    ]));
+                    Object.values(m.settlements || {}).forEach(x => rows.push([
+                        x.timestamp, m.month, 'Transfer', Number(x.amount) || 0, '', '',
+                        x.from ? nameOf(x.from) : '', accName(x.fromAcc), accName(x.toAcc), '', '',
+                    ]));
+                });
+                if (!rows.length) return alert('There is nothing to export yet.');
+                rows.sort((a, b) => (a[0] || 0) - (b[0] || 0));
+                const header = ['Date', 'Month', 'Type', 'Amount', 'Category', 'Note', 'Who', 'Account', 'To account', 'Split', 'Paid'];
+                const csv = [header, ...rows.map(([ts, ...rest]) => [day(ts), ...rest])]
+                    .map(r => r.map(cell).join(',')).join('\r\n');
+                const name = 'twocents-' + day(Date.now()) + '.csv';
+                // The \ufeff mark helps Excel read accents and emojis correctly
+                const file = new File(['\ufeff' + csv], name, { type: 'text/csv' });
+                // Phones: open the share sheet (more reliable in a home screen app)
+                if (window.matchMedia('(pointer: coarse)').matches && navigator.canShare && navigator.canShare({ files: [file] })) {
+                    try { await navigator.share({ files: [file] }); return; }
+                    catch (e) { if (e.name === 'AbortError') return; }
+                }
+                const url = URL.createObjectURL(file);
+                const a = document.createElement('a');
+                a.href = url; a.download = name;
+                document.body.appendChild(a); a.click(); a.remove();
+                setTimeout(() => URL.revokeObjectURL(url), 1000);
+            };
+
             const getSyncStatusColor = () => {
                 switch (syncStatus) {
                     case 'synced': return 'text-green-600';
@@ -1797,13 +1845,14 @@ const transaction = {
                                 TwoCents
                             </h1>
                             <div className="flex justify-between items-center">
-                                <p className="text-sm text-gray-500">Version 3.5</p>
+                                <p className="text-sm text-gray-500">Version 3.31</p>
                                 <p className={`text-sm font-semibold ${getSyncStatusColor()}`}>
                                     {getSyncStatusText()}
                                 </p>
                             </div>
-                            <div className="flex gap-4 mt-3">
+                            <div className="flex flex-wrap gap-x-4 gap-y-2 mt-3">
                                 <button onClick={() => setShowShare(true)} className="text-xs font-semibold text-indigo-600 underline">🔗 Share and sync with your partner</button>
+                                <button onClick={exportCSV} className="text-xs font-semibold text-indigo-600 underline">⬇️ Export CSV</button>
                                 <button onClick={() => auth.signOut()} className="text-xs font-semibold text-gray-500 underline">Log out</button>
                             </div>
 
